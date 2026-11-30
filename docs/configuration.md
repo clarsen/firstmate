@@ -1247,6 +1247,7 @@ Task dispatch, confirmed PR or MR merge, and teardown append progress evidence t
 Each task event carries a source key, so a replay does not duplicate evidence.
 Dispatch and teardown keys include the task record's `spawn_gen`, so a later run under the same task ID records new evidence, and a replayed event still reconciles the ask's link and state.
 A dispatch links the ask to the dispatched task unless its current linked task is still live.
+A task event never sends a wake; when it changes an ask's link or state it makes the ask due, and the next sweep decides whether to wake.
 `verify` only closes a deploy or merge ask when its allowlisted predicate passes.
 `captured-answers` applies choices extracted from the ledger's bound Lavish page; it does not infer answers from annotations or freeform messages.
 `remove` is an alias of `archive` and leaves a tombstone with a reason.

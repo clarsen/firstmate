@@ -502,23 +502,12 @@ def record_task_event(home, path, task, project, event, url, generation, now):
         return row["kind"] == "project-priority" and row["state"] in OPEN and project_matches(project, row["project"])
 
     with locked(path):
-        projects = {row["project"] for row in load(path)["asks"] if matching(row)}
-    if not projects:
-        return False
+        if not any(matching(row) for row in load(path)["asks"]):
+            return False
     try:
         live_tasks = project_live_tasks(home, Path(project).name)
     except (ValueError, OSError, subprocess.TimeoutExpired):
         live_tasks = None
-    try:
-        questions = open_question_ids(home)
-    except (ValueError, OSError):
-        questions = None
-    holds = {}
-    for name in projects:
-        try:
-            holds[name] = captain_hold(home, name)
-        except (ValueError, OSError, subprocess.TimeoutExpired):
-            holds[name] = None
     with locked(path):
         doc = load(path)
         changed = False
@@ -532,23 +521,12 @@ def record_task_event(home, path, task, project, event, url, generation, now):
                 row["evidence"].append({"at": stamp(now), "result": "progress", "detail": detail,
                                         "url": url, "source": source})
             tasks = list(live_tasks) if live_tasks is not None else None
-            hold = holds.get(row["project"])
-            question = row.get("waiting_question") in questions if questions is not None else None
-            waiting = True if hold or question else (None if hold is None or question is None else False)
             if event == "dispatched":
                 tasks = [task, *(t for t in tasks or [] if t != task)]
             if tasks is None and event == "teardown" and row["linked_task"] == task:
                 tasks = []
             if tasks is not None:
                 reconcile_priority(home, row, tasks, now)
-            if tasks is not None and waiting is not None:
-                fingerprint = f"priority:{bool(tasks)}:{waiting}"
-                if not tasks and not waiting and row["alert"].get("fingerprint") != fingerprint:
-                    reason = f"check: captain ask {row['id']} ({row['project']}): idle priority project: no live worker or open captain hold/question"
-                    append_wake(home, f"captain-ask:{row['id']}", reason)
-                    row["alert"] = {"at": stamp(now), "fingerprint": fingerprint}
-                elif tasks or waiting:
-                    row["alert"] = {}
             changed = changed or json.dumps(row, sort_keys=True) != before
         if changed:
             save(path, doc)

@@ -490,6 +490,8 @@ with tempfile.TemporaryDirectory() as temp:
     event("page", "--output", str(page))
     embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
     assert json.loads(embedded.split("</script>", 1)[0])["rows"][0]["priority"] == "covered"
+    event("sweep")
+    assert row(run, ask)["alert"] == {}, "a sweep over live work kept the idle alert"
 
     merge_url = "https://git.example.invalid/sample/vantage/-/merge_requests/35"
     event("task-event", "--task", "active", "--event", "merged", "--url", merge_url)
@@ -503,6 +505,8 @@ with tempfile.TemporaryDirectory() as temp:
     (home / "state/active.meta").unlink()
     event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s1.1.1")
     assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
+    assert (home / "state/.wake-queue").read_text().count(f"captain ask {ask}") == wake_count, "task event woke"
+    event("sweep")
     assert (home / "state/.wake-queue").read_text().count(f"captain ask {ask}") == wake_count + 1
     assert [e["detail"] for e in row(run, ask)["evidence"][-3:]] == [
         "Task active dispatched", f"Task active merged {merge_url}", "Task active closed"]
