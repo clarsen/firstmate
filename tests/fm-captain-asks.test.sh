@@ -539,7 +539,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.returncode == 0, result.stderr
     assert [item["url"] for item in row(run, ask)["evidence"]] == [url]
 
-# A backlog hold alone does not cover a priority project; a check failure on one row leaves the rest checked.
+# Only a captain hold explains an idle priority project; a check failure on one row alerts and the rest still run.
 with tempfile.TemporaryDirectory() as temp:
     home = fresh_home(temp)
     run = cli_runner(home)
@@ -550,11 +550,15 @@ with tempfile.TemporaryDirectory() as temp:
     other = add_ask(home, run, "p-other", "project-priority", "other-hold", "next task", task="")
     captain = add_ask(home, run, "p-captain", "project-priority", "captain-hold", "next task", task="")
     out = run("sweep").stdout
-    assert other in out and captain in out
-    questions = home / "data/captain-questions.json"
-    questions.write_text(json.dumps({"schema": "fm-captain-questions.v1", "questions": []}))
-    questions.rename(home / "data/questions-real.json")
-    questions.symlink_to(home / "data/questions-real.json")
+    assert other in out and captain not in out
+    page = home / "page.html"
+    run("page", "--output", str(page))
+    embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
+    coverage = {r["project"]: r["priority"] for r in json.loads(embedded.split("</script>", 1)[0])["rows"]}
+    assert coverage == {"other-hold": "idle", "captain-hold": "covered"}, coverage
+    backlog = home / "data/backlog.md"
+    backlog.rename(home / "data/backlog-real.md")
+    backlog.symlink_to(home / "data/backlog-real.md")
     late = add_ask(home, run, "late", "deploy-prod", "vantage", sha, health)
     edit(home, late, due="2020-01-01T00:00:00Z", next_check="2099-01-01T00:00:00Z")
     edit(home, other, next_check="2020-01-01T00:00:00Z")

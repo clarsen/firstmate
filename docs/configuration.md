@@ -1279,9 +1279,10 @@ A missing file means the defaults; an invalid file fails the sweep with that sca
 The priority-project detector matches task records by registered project name or project directory name and checks current worker state through `bin/fm-crew-state.sh`.
 It follows a live task for the project and clears a closed task link when no live worker remains.
 An idle ask changes `working` to `queued` while retaining a paused or blocked task link until teardown.
-An idle priority ask sends a check wake when neither live work nor its linked open captain question exists.
-Queued backlog work and a backlog hold alone do not count as coverage.
-The ledger page shows `Covered` only for live work or a linked open captain question.
+An idle priority ask sends a check wake when there is no live work, no `hold-kind: captain` hold for the project in the backlog read through `bin/fm-tasks-axi.sh`, and no linked open `waiting_question`.
+A startable queued backlog row or a non-captain hold alone does not count as coverage.
+The ledger page shows `Covered` only for live work, a captain hold, or a linked open captain question.
+A task event for a project with no open priority ask returns without checking workers or refreshing the page.
 Priority projects are opt-in `project-priority` items in the private ledger; no project roster is shipped in tracked files.
 `page --publish` renders the open ledger to `.lavish/captain-asks.html`, opens a Lavish session, binds its captured-answer source, and arms the existing process-event listener.
 While that session is open, every ledger change (`add`, `update`, `verify`, `archive`, a captured Accept or Rework) and every `sweep` re-renders the page, and Lavish reloads the open page from the changed file; no timer or polling loop keeps the page fresh.

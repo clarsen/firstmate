@@ -11,6 +11,7 @@ state/captain-asks-page.log and never fails the command.
 """
 
 import argparse
+import csv
 import contextlib
 import datetime as dt
 import fcntl
@@ -409,6 +410,32 @@ def project_live_tasks(home, project):
     return tasks
 
 
+def captain_hold(home, project):
+    result = subprocess.run([str(ROOT / "bin/fm-tasks-axi.sh"), "list", "--state", "held", "--repo", project,
+                             "--limit", "500", "--fields", "hold_kind"],
+                            env={**os.environ, "FM_HOME": str(home)}, capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise ValueError(f"backlog reader unavailable: {result.stderr.strip()[:160]}")
+    count = re.search(r"^count: ([0-9]+)$", result.stdout, re.M)
+    if count is None:
+        raise ValueError("held backlog response is invalid")
+    header = next((line for line in result.stdout.splitlines() if line.startswith("tasks[") and "{" in line), "")
+    if not header:
+        if int(count.group(1)):
+            raise ValueError("held backlog rows are unavailable")
+        return False
+    columns = header.split("{", 1)[1].split("}", 1)[0].split(",")
+    if "hold_kind" not in columns:
+        raise ValueError("held backlog fields are unavailable")
+    for line in result.stdout.splitlines():
+        if not line.startswith("  ") or line.startswith("  -"):
+            continue
+        values = next(csv.reader([line.strip()]))
+        if len(values) == len(columns) and dict(zip(columns, values))["hold_kind"] == "captain":
+            return True
+    return False
+
+
 def open_question_ids(home):
     questions = home / "data/captain-questions.json"
     if questions.is_symlink():
@@ -426,8 +453,8 @@ def open_question_ids(home):
 
 def priority_state(home, row):
     tasks = project_live_tasks(home, row["project"])
-    question = row.get("waiting_question") in open_question_ids(home)
-    return tasks, question
+    waiting = row.get("waiting_question") in open_question_ids(home) or captain_hold(home, row["project"])
+    return tasks, waiting
 
 
 def reconcile_priority(home, row, tasks, now):
@@ -464,8 +491,17 @@ def record_task_event(home, path, task, project, event, url, now):
     if event == "merged" and not url:
         raise ValueError("merged task event needs a PR URL")
     if not path.exists():
-        return
+        return False
     source = f"task:{task}:{event}:{url or ''}"
+
+    def pending(row):
+        return (row["kind"] == "project-priority" and row["state"] in OPEN and project_matches(project, row["project"])
+                and not any(item.get("source") == source for item in row["evidence"]))
+
+    with locked(path):
+        projects = {row["project"] for row in load(path)["asks"] if pending(row)}
+    if not projects:
+        return False
     try:
         live_tasks = project_live_tasks(home, Path(project).name)
     except (ValueError, OSError, subprocess.TimeoutExpired):
@@ -474,37 +510,44 @@ def record_task_event(home, path, task, project, event, url, now):
         questions = open_question_ids(home)
     except (ValueError, OSError):
         questions = None
+    holds = {}
+    for name in projects:
+        try:
+            holds[name] = captain_hold(home, name)
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            holds[name] = None
     with locked(path):
         doc = load(path)
         changed = False
         for row in doc["asks"]:
-            if row["kind"] != "project-priority" or row["state"] not in OPEN or not project_matches(project, row["project"]):
-                continue
-            if any(item.get("source") == source for item in row["evidence"]):
+            if not pending(row):
                 continue
             detail = {"dispatched": f"Task {task} dispatched", "merged": f"Task {task} merged {url}",
                       "teardown": f"Task {task} closed"}[event]
             row["evidence"].append({"at": stamp(now), "result": "progress", "detail": detail,
                                     "url": url, "source": source})
             tasks = list(live_tasks) if live_tasks is not None else None
+            hold = holds.get(row["project"])
             question = row.get("waiting_question") in questions if questions is not None else None
+            waiting = True if hold or question else (None if hold is None or question is None else False)
             if event == "dispatched" and (tasks is None or task not in tasks):
                 tasks = [task] if tasks is None else [*tasks, task]
             if tasks is None and event == "teardown" and row["linked_task"] == task:
                 tasks = []
             if tasks is not None:
                 reconcile_priority(home, row, tasks, now)
-            if tasks is not None and question is not None:
-                fingerprint = f"priority:{bool(tasks)}:{question}"
-                if not tasks and not question and row["alert"].get("fingerprint") != fingerprint:
-                    reason = f"check: captain ask {row['id']} ({row['project']}): idle priority project: no live worker or open captain question"
+            if tasks is not None and waiting is not None:
+                fingerprint = f"priority:{bool(tasks)}:{waiting}"
+                if not tasks and not waiting and row["alert"].get("fingerprint") != fingerprint:
+                    reason = f"check: captain ask {row['id']} ({row['project']}): idle priority project: no live worker or open captain hold/question"
                     append_wake(home, f"captain-ask:{row['id']}", reason)
                     row["alert"] = {"at": stamp(now), "fingerprint": fingerprint}
-                elif tasks or question:
+                elif tasks or waiting:
                     row["alert"] = {}
             changed = True
         if changed:
             save(path, doc)
+    return changed
 
 
 def append_wake(home, key, reason):
@@ -533,11 +576,10 @@ def sweep(home, path, now):
             if verification is not None and verification["result"] == "pass":
                 actionable, detail, fingerprint = False, "", ""
             elif snapshot["kind"] == "project-priority":
-                priority_tasks, question = priority_state(home, snapshot)
-                waiting = question
-                actionable = not (priority_tasks or question)
-                detail = "idle priority project: no live worker or open captain question"
-                fingerprint = f"priority:{bool(priority_tasks)}:{question}"
+                priority_tasks, waiting = priority_state(home, snapshot)
+                actionable = not (priority_tasks or waiting)
+                detail = "idle priority project: no live worker or open captain hold/question"
+                fingerprint = f"priority:{bool(priority_tasks)}:{waiting}"
             else:
                 live = worker_live(home, snapshot["linked_task"])
                 waiting = snapshot["state"] == "awaiting-approval" or snapshot.get("waiting_question") in open_question_ids(home)
@@ -587,8 +629,8 @@ def render_page(doc, home, output):
         idle = ""
         if row["kind"] == "project-priority":
             try:
-                tasks, question = priority_state(home, row)
-                idle = "covered" if tasks or question else "idle"
+                tasks, waiting = priority_state(home, row)
+                idle = "covered" if tasks or waiting else "idle"
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 idle = f"unavailable: {str(error)[:160]}"
         rows.append({"key": f"captain-ask.{row['id']}", "project": row["project"],
@@ -878,8 +920,8 @@ def main():
     home = home_path(args)
     path = home / "data/captain-asks.json"
     if args.command == "task-event":
-        record_task_event(home, path, args.task, args.project, args.event, args.url, utcnow())
-        refresh_page(home)
+        if record_task_event(home, path, args.task, args.project, args.event, args.url, utcnow()):
+            refresh_page(home)
         return
     if args.command in ("list", "dump", "page"):
         doc = load(path)
