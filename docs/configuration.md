@@ -1242,7 +1242,9 @@ Open states are `queued`, `working`, `awaiting-approval`, `blocked`, `verifying`
 Closed states are `verified` after a passing verifier or a captured captain acceptance, and `archived` after an explicit reasoned removal.
 `add` requires the captain's exact words in a regular text file, a source pointer, and a stable key derived from the source and target.
 An identical repeated key returns the existing ID; a conflicting repeat fails.
-`update` records progress evidence without closing an ask and can fill in a later target, verifier, due time, or linked task while retaining the original words and ID.
+`update` records manual progress evidence and can fill in a later target, verifier, due time, or linked task while retaining the original words and ID.
+Task dispatch, confirmed PR or MR merge, and teardown append progress evidence to open priority asks for the same project.
+Each task event carries a source key, so a replay does not duplicate evidence.
 `verify` only closes a deploy or merge ask when its allowlisted predicate passes.
 `captured-answers` applies choices extracted from the ledger's bound Lavish page; it does not infer answers from annotations or freeform messages.
 `remove` is an alias of `archive` and leaves a tombstone with a reason.
@@ -1274,7 +1276,12 @@ A delivery ask whose state is `awaiting-approval`, or whose `waiting_question` i
 A row whose check fails is alerted with the failure and the sweep continues with the remaining rows.
 The optional gitignored `config/captain-asks.json` overrides these values with positive integer `scan_seconds`, `first_alert_seconds`, and `reminder_seconds` up to 86400.
 A missing file means the defaults; an invalid file fails the sweep with that scan-failure wake, and `list` reports it as `config_error`, which Bearings discloses in `omitted`.
-The priority-project detector wakes when no project worker in `state/*.meta` is `working` according to `bin/fm-crew-state.sh`, the configured backlog read through `bin/fm-tasks-axi.sh` has no startable queued row, and neither a `hold-kind: captain` hold nor the linked open `waiting_question` exists.
+The priority-project detector matches task records by registered project name or project directory name and checks current worker state through `bin/fm-crew-state.sh`.
+It follows a live task for the project and clears a closed task link when no live worker remains.
+An idle ask changes `working` to `queued` while retaining a paused or blocked task link until teardown.
+An idle priority ask sends a check wake when neither live work nor its linked open captain question exists.
+Queued backlog work and a backlog hold alone do not count as coverage.
+The ledger page shows `Covered` only for live work or a linked open captain question.
 Priority projects are opt-in `project-priority` items in the private ledger; no project roster is shipped in tracked files.
 `page --publish` renders the open ledger to `.lavish/captain-asks.html`, opens a Lavish session, binds its captured-answer source, and arms the existing process-event listener.
 While that session is open, every ledger change (`add`, `update`, `verify`, `archive`, a captured Accept or Rework) and every `sweep` re-renders the page, and Lavish reloads the open page from the changed file; no timer or polling loop keeps the page fresh.

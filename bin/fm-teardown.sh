@@ -4599,6 +4599,11 @@ else
 fi
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
+if [ "$KIND" != secondmate ] && [ -f "$FM_HOME/data/captain-asks.json" ]; then
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE python3 "$SCRIPT_DIR/fm-captain-asks.py" task-event \
+    --task "$ID" --project "${PROJ##*/}" --event teardown ||
+    echo "warning: could not record captain ask teardown for $ID" >&2
+fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
