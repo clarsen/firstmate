@@ -476,9 +476,13 @@ def reconcile_priority(home, row, tasks, now):
         row["next_check"] = stamp(now)
 
 
-def record_task_event(home, path, task, project, event, url, now):
+def record_task_event(home, path, task, project, event, url, generation, now):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", task):
         raise ValueError("task event needs a valid task")
+    if generation and not re.fullmatch(r"[A-Za-z0-9._-]+", generation):
+        raise ValueError("task event needs a valid spawn generation")
+    if event == "dispatched" and not generation:
+        raise ValueError("dispatched task event needs a spawn generation")
     if not project:
         state = Path(os.environ.get("FM_STATE_OVERRIDE") or home / "state")
         meta = state / f"{task}.meta"
@@ -492,14 +496,13 @@ def record_task_event(home, path, task, project, event, url, now):
         raise ValueError("merged task event needs a PR URL")
     if not path.exists():
         return False
-    source = f"task:{task}:{event}:{url or ''}"
+    source = f"task:{task}:{event}:{generation or ''}:{url or ''}"
 
-    def pending(row):
-        return (row["kind"] == "project-priority" and row["state"] in OPEN and project_matches(project, row["project"])
-                and not any(item.get("source") == source for item in row["evidence"]))
+    def matching(row):
+        return row["kind"] == "project-priority" and row["state"] in OPEN and project_matches(project, row["project"])
 
     with locked(path):
-        projects = {row["project"] for row in load(path)["asks"] if pending(row)}
+        projects = {row["project"] for row in load(path)["asks"] if matching(row)}
     if not projects:
         return False
     try:
@@ -520,18 +523,20 @@ def record_task_event(home, path, task, project, event, url, now):
         doc = load(path)
         changed = False
         for row in doc["asks"]:
-            if not pending(row):
+            if not matching(row):
                 continue
-            detail = {"dispatched": f"Task {task} dispatched", "merged": f"Task {task} merged {url}",
-                      "teardown": f"Task {task} closed"}[event]
-            row["evidence"].append({"at": stamp(now), "result": "progress", "detail": detail,
-                                    "url": url, "source": source})
+            before = json.dumps(row, sort_keys=True)
+            if not any(item.get("source") == source for item in row["evidence"]):
+                detail = {"dispatched": f"Task {task} dispatched", "merged": f"Task {task} merged {url}",
+                          "teardown": f"Task {task} closed"}[event]
+                row["evidence"].append({"at": stamp(now), "result": "progress", "detail": detail,
+                                        "url": url, "source": source})
             tasks = list(live_tasks) if live_tasks is not None else None
             hold = holds.get(row["project"])
             question = row.get("waiting_question") in questions if questions is not None else None
             waiting = True if hold or question else (None if hold is None or question is None else False)
-            if event == "dispatched" and (tasks is None or task not in tasks):
-                tasks = [task] if tasks is None else [*tasks, task]
+            if event == "dispatched":
+                tasks = [task, *(t for t in tasks or [] if t != task)]
             if tasks is None and event == "teardown" and row["linked_task"] == task:
                 tasks = []
             if tasks is not None:
@@ -544,7 +549,7 @@ def record_task_event(home, path, task, project, event, url, now):
                     row["alert"] = {"at": stamp(now), "fingerprint": fingerprint}
                 elif tasks or waiting:
                     row["alert"] = {}
-            changed = True
+            changed = changed or json.dumps(row, sort_keys=True) != before
         if changed:
             save(path, doc)
     return changed
@@ -912,6 +917,7 @@ def main():
     event.add_argument("--project")
     event.add_argument("--event", choices=("dispatched", "merged", "teardown"), required=True)
     event.add_argument("--url")
+    event.add_argument("--generation")
     sub.add_parser("sweep", help="bounded watcher scan and durable check wake")
     page = sub.add_parser("page", help="render the Lavish ledger page with Accept/Rework decisions")
     page.add_argument("--output")
@@ -920,7 +926,7 @@ def main():
     home = home_path(args)
     path = home / "data/captain-asks.json"
     if args.command == "task-event":
-        if record_task_event(home, path, args.task, args.project, args.event, args.url, utcnow()):
+        if record_task_event(home, path, args.task, args.project, args.event, args.url, args.generation, utcnow()):
             refresh_page(home)
         return
     if args.command in ("list", "dump", "page"):

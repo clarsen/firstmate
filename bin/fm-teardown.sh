@@ -1324,6 +1324,7 @@ fi
 # validator rather than probing or closing an ambient current window.
 WT=$(fm_meta_get "$META" worktree)
 PROJ=$(fm_meta_get "$META" project)
+TEARDOWN_ASK_GEN=$(fm_meta_get "$META" spawn_gen)
 T_ORCA=
 if [ "$TEARDOWN_WINDOWLESS" = 1 ]; then
   BACKEND=tmux
@@ -4601,7 +4602,7 @@ fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
 if [ "$KIND" != secondmate ] && [ -f "$FM_HOME/data/captain-asks.json" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE python3 "$SCRIPT_DIR/fm-captain-asks.py" task-event \
-    --task "$ID" --project "${PROJ##*/}" --event teardown ||
+    --task "$ID" --project "${PROJ##*/}" --event teardown --generation "$TEARDOWN_ASK_GEN" ||
     echo "warning: could not record captain ask teardown for $ID" >&2
 fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then

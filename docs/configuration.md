@@ -1245,6 +1245,8 @@ An identical repeated key returns the existing ID; a conflicting repeat fails.
 `update` records manual progress evidence and can fill in a later target, verifier, due time, or linked task while retaining the original words and ID.
 Task dispatch, confirmed PR or MR merge, and teardown append progress evidence to open priority asks for the same project.
 Each task event carries a source key, so a replay does not duplicate evidence.
+Dispatch and teardown keys include the task record's `spawn_gen`, so a later run under the same task ID records new evidence, and a replayed event still reconciles the ask's link and state.
+A dispatch links the ask to the dispatched task unless its current linked task is still live.
 `verify` only closes a deploy or merge ask when its allowlisted predicate passes.
 `captured-answers` applies choices extracted from the ledger's bound Lavish page; it does not infer answers from annotations or freeform messages.
 `remove` is an alias of `archive` and leaves a tombstone with a reason.

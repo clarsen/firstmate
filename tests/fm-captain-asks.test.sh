@@ -485,7 +485,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.returncode == 0, result.stderr
         return result
 
-    event("task-event", "--task", "active", "--event", "dispatched")
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s1.1.1")
     assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
     event("page", "--output", str(page))
     embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
@@ -497,15 +497,44 @@ with tempfile.TemporaryDirectory() as temp:
     event("task-event", "--task", "active", "--event", "merged", "--url", merge_url)
     assert len(row(run, ask)["evidence"]) == count, "replayed merge did not duplicate progress"
     assert row(run, ask)["evidence"][-1]["url"] == merge_url
-    event("task-event", "--task", "other", "--project", "unrelated", "--event", "teardown")
+    event("task-event", "--task", "other", "--project", "unrelated", "--event", "teardown", "--generation", "s9.9.9")
     assert len(row(run, ask)["evidence"]) == count, "another project changed the ask"
     wake_count = (home / "state/.wake-queue").read_text().count(f"captain ask {ask}")
     (home / "state/active.meta").unlink()
-    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown")
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s1.1.1")
     assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
     assert (home / "state/.wake-queue").read_text().count(f"captain ask {ask}") == wake_count + 1
     assert [e["detail"] for e in row(run, ask)["evidence"][-3:]] == [
         "Task active dispatched", f"Task active merged {merge_url}", "Task active closed"]
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s1.1.1")
+    assert len(row(run, ask)["evidence"]) == count + 1, "replayed teardown duplicated progress"
+
+    # A captain-held task returns to Queued under the same id; its next run is a new lifecycle.
+    (home / "state/active.meta").write_text(
+        f"project={home}/projects/vantage\nrepo=vantage\nworktree={wt}\nwindow=fm:fm-active\nkind=ship\n")
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s2.2.2")
+    assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
+    assert len(row(run, ask)["evidence"]) == count + 2, "second dispatch of a reused id left no evidence"
+    edit(home, ask, state="queued", linked_task="", no_task_reason="cleared for replay")
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s2.2.2")
+    assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
+    assert len(row(run, ask)["evidence"]) == count + 2, "replayed dispatch duplicated progress"
+
+    # A new dispatch replaces a link to a task that is no longer live, even with another worker live.
+    (home / "state/paused.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    (home / "state/newer.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    edit(home, ask, linked_task="paused")
+    event("task-event", "--task", "newer", "--event", "dispatched", "--generation", "s3.3.3")
+    assert row(run, ask)["linked_task"] == "newer", row(run, ask)
+    event("task-event", "--task", "newer", "--event", "dispatched", "--generation", "s3.3.3")
+    assert row(run, ask)["linked_task"] == "newer", "a replayed dispatch moved the link"
+
+    for name in ("active", "paused", "newer"):
+        (home / "state" / f"{name}.meta").unlink()
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s2.2.2")
+    assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
+    assert [e["detail"] for e in row(run, ask)["evidence"][-3:]] == [
+        "Task active dispatched", "Task newer dispatched", "Task active closed"]
 
     question = "q-20200101-abcdef01"
     (home / "data/captain-questions.json").write_text(json.dumps({"schema": "fm-captain-questions.v1",

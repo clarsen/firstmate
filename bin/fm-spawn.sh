@@ -9127,7 +9127,7 @@ fi
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -f "$FM_HOME/data/captain-asks.json" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE python3 "$SCRIPT_DIR/fm-captain-asks.py" task-event \
-    --task "$ID" --project "${PROJ_ABS##*/}" --event dispatched ||
+    --task "$ID" --project "${PROJ_ABS##*/}" --event dispatched --generation "$SPAWN_GEN" ||
     echo "warning: could not record captain ask dispatch for $ID" >&2
 fi
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
