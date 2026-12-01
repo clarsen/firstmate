@@ -371,9 +371,16 @@ def captured_answers(home, path, source):
     return applied
 
 
+def task_meta(home, task_id):
+    state = Path(os.environ.get("FM_STATE_OVERRIDE") or home / "state")
+    return state / f"{task_id}.meta"
+
+
 def worker_live(home, task_id):
-    meta = home / "state" / f"{task_id}.meta"
-    if not task_id or not re.fullmatch(r"[A-Za-z0-9._-]+", task_id) or meta.is_symlink() or not meta.is_file():
+    if not task_id or not re.fullmatch(r"[A-Za-z0-9._-]+", task_id):
+        return False
+    meta = task_meta(home, task_id)
+    if meta.is_symlink() or not meta.is_file():
         return False
     result = subprocess.run([str(ROOT / "bin/fm-crew-state.sh"), task_id],
                             env={**os.environ, "FM_HOME": str(home), "FM_CREW_STATE_NO_FORGE": "1"},
@@ -384,43 +391,49 @@ def worker_live(home, task_id):
     return match.group(1) == "working"
 
 
-def project_live(home, project):
-    for meta in sorted((home / "state").glob("*.meta"))[:500]:
+def project_matches(recorded, project):
+    return recorded == project or Path(recorded).name == project
+
+
+def project_live_tasks(home, project):
+    tasks = []
+    state = Path(os.environ.get("FM_STATE_OVERRIDE") or home / "state")
+    for meta in sorted(state.glob("*.meta"))[:500]:
         if meta.is_symlink() or not meta.is_file():
             continue
         fields = dict(line.split("=", 1) for line in meta.read_text(encoding="utf-8", errors="replace").splitlines() if "=" in line)
-        if fields.get("project", fields.get("repo")) != project or fields.get("kind") == "secondmate":
+        if (not any(project_matches(fields.get(name, ""), project) for name in ("project", "repo"))
+                or fields.get("kind") == "secondmate"):
             continue
         if worker_live(home, meta.stem):
-            return True
-    return False
+            tasks.append(meta.stem)
+    return tasks
 
 
-def backlog_rows(home, project, state_name):
-    result = subprocess.run([str(ROOT / "bin/fm-tasks-axi.sh"), "list", "--state", state_name, "--repo", project,
-                             "--limit", "500", "--fields", "blocked,held,hold_kind"],
+def captain_hold(home, project):
+    result = subprocess.run([str(ROOT / "bin/fm-tasks-axi.sh"), "list", "--state", "held", "--repo", project,
+                             "--limit", "500", "--fields", "hold_kind"],
                             env={**os.environ, "FM_HOME": str(home)}, capture_output=True, text=True, timeout=10)
     if result.returncode:
         raise ValueError(f"backlog reader unavailable: {result.stderr.strip()[:160]}")
     count = re.search(r"^count: ([0-9]+)$", result.stdout, re.M)
     if count is None:
-        raise ValueError(f"{state_name} backlog response is invalid")
+        raise ValueError("held backlog response is invalid")
     header = next((line for line in result.stdout.splitlines() if line.startswith("tasks[") and "{" in line), "")
     if not header:
         if int(count.group(1)):
-            raise ValueError(f"{state_name} backlog rows are unavailable")
-        return []
+            raise ValueError("held backlog rows are unavailable")
+        return False
     columns = header.split("{", 1)[1].split("}", 1)[0].split(",")
-    if not {"id", "blocked", "held", "hold_kind"}.issubset(columns):
-        raise ValueError(f"{state_name} backlog fields are unavailable")
-    rows = []
+    if "hold_kind" not in columns:
+        raise ValueError("held backlog fields are unavailable")
     for line in result.stdout.splitlines():
         if not line.startswith("  ") or line.startswith("  -"):
             continue
         values = next(csv.reader([line.strip()]))
-        if len(values) == len(columns):
-            rows.append(dict(zip(columns, values)))
-    return rows
+        if len(values) == len(columns) and dict(zip(columns, values))["hold_kind"] == "captain":
+            return True
+    return False
 
 
 def open_question_ids(home):
@@ -439,11 +452,85 @@ def open_question_ids(home):
 
 
 def priority_state(home, row):
-    live = project_live(home, row["project"])
-    queued = any(r["blocked"] == "no" and r["held"] == "no" for r in backlog_rows(home, row["project"], "queued"))
-    held = (any(r["hold_kind"] == "captain" for r in backlog_rows(home, row["project"], "held"))
-            or row.get("waiting_question") in open_question_ids(home))
-    return live, queued, held
+    tasks = project_live_tasks(home, row["project"])
+    waiting = row.get("waiting_question") in open_question_ids(home) or captain_hold(home, row["project"])
+    return tasks, waiting
+
+
+def reconcile_priority(home, row, tasks, now):
+    previous = (row["linked_task"], row["no_task_reason"], row["state"])
+    if tasks:
+        row["linked_task"] = row["linked_task"] if row["linked_task"] in tasks else tasks[0]
+        row["no_task_reason"] = ""
+        if row["state"] in ("queued", "working"):
+            row["state"] = "working"
+    else:
+        linked = row["linked_task"]
+        if (linked and (not re.fullmatch(r"[A-Za-z0-9._-]+", linked)
+                        or task_meta(home, linked).is_symlink() or not task_meta(home, linked).is_file())):
+            row["no_task_reason"] = f"linked task {row['linked_task']} closed; no live task"
+            row["linked_task"] = ""
+        if row["state"] == "working":
+            row["state"] = "queued"
+    if previous != (row["linked_task"], row["no_task_reason"], row["state"]):
+        row["next_check"] = stamp(now)
+
+
+def record_task_event(home, path, task, project, event, url, generation, now):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", task):
+        raise ValueError("task event needs a valid task")
+    if generation and not re.fullmatch(r"[A-Za-z0-9._-]+", generation):
+        raise ValueError("task event needs a valid spawn generation")
+    if event == "dispatched" and not generation:
+        raise ValueError("dispatched task event needs a spawn generation")
+    if not project:
+        state = Path(os.environ.get("FM_STATE_OVERRIDE") or home / "state")
+        meta = state / f"{task}.meta"
+        if meta.is_symlink() or not meta.is_file():
+            raise ValueError("task event needs a project or task record")
+        fields = dict(line.split("=", 1) for line in meta.read_text(encoding="utf-8").splitlines() if "=" in line)
+        project = fields.get("project", fields.get("repo", ""))
+    if not project:
+        raise ValueError("task event needs a valid task and project")
+    if event == "merged" and not url:
+        raise ValueError("merged task event needs a PR URL")
+    if not path.exists():
+        return False
+    source = f"task:{task}:{event}:{generation or ''}:{url or ''}"
+
+    def matching(row):
+        return row["kind"] == "project-priority" and row["state"] in OPEN and project_matches(project, row["project"])
+
+    with locked(path):
+        if not any(matching(row) for row in load(path)["asks"]):
+            return False
+    try:
+        live_tasks = project_live_tasks(home, Path(project).name)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        live_tasks = None
+    with locked(path):
+        doc = load(path)
+        changed = False
+        for row in doc["asks"]:
+            if not matching(row):
+                continue
+            before = json.dumps(row, sort_keys=True)
+            if not any(item.get("source") == source for item in row["evidence"]):
+                detail = {"dispatched": f"Task {task} dispatched", "merged": f"Task {task} merged {url}",
+                          "teardown": f"Task {task} closed"}[event]
+                row["evidence"].append({"at": stamp(now), "result": "progress", "detail": detail,
+                                        "url": url, "source": source})
+            tasks = list(live_tasks) if live_tasks is not None else None
+            if event == "dispatched":
+                tasks = [task, *(t for t in tasks or [] if t != task)]
+            if tasks is None and event == "teardown" and row["linked_task"] == task:
+                tasks = []
+            if tasks is not None:
+                reconcile_priority(home, row, tasks, now)
+            changed = changed or json.dumps(row, sort_keys=True) != before
+        if changed:
+            save(path, doc)
+    return changed
 
 
 def append_wake(home, key, reason):
@@ -465,16 +552,17 @@ def sweep(home, path, now):
     for snapshot in due:
         waiting = False
         verification = None
+        priority_tasks = None
         try:
             if snapshot["kind"] in DELIVERY:
                 verification = check_verifier(snapshot["verifier"], now)
             if verification is not None and verification["result"] == "pass":
                 actionable, detail, fingerprint = False, "", ""
             elif snapshot["kind"] == "project-priority":
-                live, queued, held = priority_state(home, snapshot)
-                actionable = not (live or queued or held)
-                detail = "idle priority project: no live worker, startable queued task, or open captain hold/question"
-                fingerprint = f"priority:{live}:{queued}:{held}"
+                priority_tasks, waiting = priority_state(home, snapshot)
+                actionable = not (priority_tasks or waiting)
+                detail = "idle priority project: no live worker or open captain hold/question"
+                fingerprint = f"priority:{bool(priority_tasks)}:{waiting}"
             else:
                 live = worker_live(home, snapshot["linked_task"])
                 waiting = snapshot["state"] == "awaiting-approval" or snapshot.get("waiting_question") in open_question_ids(home)
@@ -495,6 +583,8 @@ def sweep(home, path, now):
                 continue
             if verification is not None:
                 record_verification(row, verification)
+            if row["kind"] == "project-priority" and priority_tasks is not None:
+                reconcile_priority(home, row, priority_tasks, now)
             if row["state"] != "verified":
                 alert = row["alert"]
                 last = parse_time(alert["at"]) if alert.get("at") else None
@@ -522,8 +612,8 @@ def render_page(doc, home, output):
         idle = ""
         if row["kind"] == "project-priority":
             try:
-                live, queued, held = priority_state(home, row)
-                idle = "idle" if not (live or queued or held) else "covered"
+                tasks, waiting = priority_state(home, row)
+                idle = "covered" if tasks or waiting else "idle"
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 idle = f"unavailable: {str(error)[:160]}"
         rows.append({"key": f"captain-ask.{row['id']}", "project": row["project"],
@@ -800,6 +890,12 @@ def main():
     archive = sub.add_parser("archive", aliases=["remove"], help="tombstone an ask with a reason")
     archive.add_argument("id")
     archive.add_argument("--reason", required=True)
+    event = sub.add_parser("task-event", help="record a structured task lifecycle event for priority asks")
+    event.add_argument("--task", required=True)
+    event.add_argument("--project")
+    event.add_argument("--event", choices=("dispatched", "merged", "teardown"), required=True)
+    event.add_argument("--url")
+    event.add_argument("--generation")
     sub.add_parser("sweep", help="bounded watcher scan and durable check wake")
     page = sub.add_parser("page", help="render the Lavish ledger page with Accept/Rework decisions")
     page.add_argument("--output")
@@ -807,6 +903,10 @@ def main():
     args = parser.parse_args()
     home = home_path(args)
     path = home / "data/captain-asks.json"
+    if args.command == "task-event":
+        if record_task_event(home, path, args.task, args.project, args.event, args.url, args.generation, utcnow()):
+            refresh_page(home)
+        return
     if args.command in ("list", "dump", "page"):
         doc = load(path)
         if args.command == "page":

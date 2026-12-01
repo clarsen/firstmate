@@ -440,6 +440,138 @@ with tempfile.TemporaryDirectory() as temp:
     out = run("sweep").stdout
     assert undriven in out and "linked worker=absent" in out
 
+# A priority ask follows the current project worker, then becomes idle when that task closes.
+with tempfile.TemporaryDirectory() as temp:
+    home = fresh_home(temp)
+    (home / "data/backlog.md").write_text(
+        "## Queued\n- [ ] next - Ready work (repo: vantage) (kind: ship)\n")
+    ask = add_ask(home, cli_runner(home), "priority-stale", "project-priority", "vantage",
+                  "next valuable task", task="retired")
+    run = cli_runner(home)
+    run("update", ask, "--state", "working", "--evidence", "retired task was dispatched")
+    run("sweep")
+    assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
+    assert "no live task" in row(run, ask)["no_task_reason"]
+    assert ask in (home / "state/.wake-queue").read_text(), "queued backlog did not hide idle project"
+    page = home / "priority.html"
+    run("page", "--output", str(page))
+    embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
+    assert json.loads(embedded.split("</script>", 1)[0])["rows"][0]["priority"] == "idle"
+
+    wt = home / "worktree"
+    wt.mkdir()
+    git_env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    subprocess.run(["git", "-C", str(wt), "init", "-q"], env=git_env, check=True)
+    subprocess.run(["git", "-C", str(wt), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"],
+                   env=git_env, check=True)
+    subprocess.run(["git", "-C", str(wt), "checkout", "-q", "-b", "fm/active"], env=git_env, check=True)
+    head = subprocess.check_output(["git", "-C", str(wt), "rev-parse", "HEAD"], env=git_env, text=True).strip()
+    (home / "state/active.meta").write_text(
+        f"project={home}/projects/vantage\nrepo=vantage\nworktree={wt}\nwindow=fm:fm-active\nkind=ship\n")
+    fakebin = home / "fakebin"
+    fakebin.mkdir()
+    (fakebin / "no-mistakes").write_text(
+        '#!/bin/sh\nif [ "$1" = axi ]; then cat <<EOF\nrun:\n  id: "01RUN"\n'
+        f'  branch: fm/active\n  status: running\n  head: "{head}"\n'
+        '  pr: ""\n  findings: none\n  steps[2]{step,status,findings,duration_ms}:\n'
+        '    intent,completed,0,0\n    review,running,0,0\nEOF\nfi\n')
+    (fakebin / "no-mistakes").chmod(0o755)
+    event_env = {**git_env, "FM_HOME": str(home), "NM_HOME": str(home / "unused"),
+                 "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}"}
+    def event(*args):
+        result = subprocess.run([sys.executable, cli, *args], env=event_env, text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        return result
+
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s1.1.1")
+    assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
+    event("page", "--output", str(page))
+    embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
+    assert json.loads(embedded.split("</script>", 1)[0])["rows"][0]["priority"] == "covered"
+    event("sweep")
+    assert row(run, ask)["alert"] == {}, "a sweep over live work kept the idle alert"
+
+    merge_url = "https://git.example.invalid/sample/vantage/-/merge_requests/35"
+    event("task-event", "--task", "active", "--event", "merged", "--url", merge_url)
+    count = len(row(run, ask)["evidence"])
+    event("task-event", "--task", "active", "--event", "merged", "--url", merge_url)
+    assert len(row(run, ask)["evidence"]) == count, "replayed merge did not duplicate progress"
+    assert row(run, ask)["evidence"][-1]["url"] == merge_url
+    event("task-event", "--task", "other", "--project", "unrelated", "--event", "teardown", "--generation", "s9.9.9")
+    assert len(row(run, ask)["evidence"]) == count, "another project changed the ask"
+    wake_count = (home / "state/.wake-queue").read_text().count(f"captain ask {ask}")
+    (home / "state/active.meta").unlink()
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s1.1.1")
+    assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
+    assert (home / "state/.wake-queue").read_text().count(f"captain ask {ask}") == wake_count, "task event woke"
+    event("sweep")
+    assert (home / "state/.wake-queue").read_text().count(f"captain ask {ask}") == wake_count + 1
+    assert [e["detail"] for e in row(run, ask)["evidence"][-3:]] == [
+        "Task active dispatched", f"Task active merged {merge_url}", "Task active closed"]
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s1.1.1")
+    assert len(row(run, ask)["evidence"]) == count + 1, "replayed teardown duplicated progress"
+
+    # A captain-held task returns to Queued under the same id; its next run is a new lifecycle.
+    (home / "state/active.meta").write_text(
+        f"project={home}/projects/vantage\nrepo=vantage\nworktree={wt}\nwindow=fm:fm-active\nkind=ship\n")
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s2.2.2")
+    assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
+    assert len(row(run, ask)["evidence"]) == count + 2, "second dispatch of a reused id left no evidence"
+    edit(home, ask, state="queued", linked_task="", no_task_reason="cleared for replay")
+    event("task-event", "--task", "active", "--event", "dispatched", "--generation", "s2.2.2")
+    assert row(run, ask)["linked_task"] == "active" and row(run, ask)["state"] == "working"
+    assert len(row(run, ask)["evidence"]) == count + 2, "replayed dispatch duplicated progress"
+
+    # A new dispatch replaces a link to a task that is no longer live, even with another worker live.
+    (home / "state/paused.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    (home / "state/newer.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    edit(home, ask, linked_task="paused")
+    event("task-event", "--task", "newer", "--event", "dispatched", "--generation", "s3.3.3")
+    assert row(run, ask)["linked_task"] == "newer", row(run, ask)
+    event("task-event", "--task", "newer", "--event", "dispatched", "--generation", "s3.3.3")
+    assert row(run, ask)["linked_task"] == "newer", "a replayed dispatch moved the link"
+
+    for name in ("active", "paused", "newer"):
+        (home / "state" / f"{name}.meta").unlink()
+    event("task-event", "--task", "active", "--project", "vantage", "--event", "teardown", "--generation", "s2.2.2")
+    assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == ""
+    assert [e["detail"] for e in row(run, ask)["evidence"][-3:]] == [
+        "Task active dispatched", "Task newer dispatched", "Task active closed"]
+
+    question = "q-20200101-abcdef01"
+    (home / "data/captain-questions.json").write_text(json.dumps({"schema": "fm-captain-questions.v1",
+        "questions": [{"id": question, "state": "open"}]}))
+    edit(home, ask, waiting_question=question)
+    run("page", "--output", str(page))
+    embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
+    assert json.loads(embedded.split("</script>", 1)[0])["rows"][0]["priority"] == "covered"
+
+with tempfile.TemporaryDirectory() as temp:
+    home = fresh_home(temp)
+    run = cli_runner(home)
+    ask = add_ask(home, run, "priority-paused", "project-priority", "vantage", "next work", task="paused")
+    (home / "state/paused.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    run("update", ask, "--state", "working", "--evidence", "task started")
+    run("sweep")
+    assert row(run, ask)["state"] == "queued" and row(run, ask)["linked_task"] == "paused"
+
+# The confirmed merge outcome hook writes ledger evidence without an update command.
+with tempfile.TemporaryDirectory() as temp:
+    home = fresh_home(temp)
+    run = cli_runner(home)
+    ask = add_ask(home, run, "priority-merge", "project-priority", "vantage", "next work", task="merge-task")
+    (home / "state/merge-task.meta").write_text("project=vantage\nkind=ship\nworktree=/missing\n")
+    url = "https://github.com/sample/vantage/pull/42"
+    script = '. "$1"; fm_merge_outcome_report "$2" "$2/state" merge-task "$3" self'
+    for _ in range(2):
+        result = subprocess.run(["bash", "-c", script, "_", str(Path(cli).parent / "fm-merge-outcome-lib.sh"),
+                                 str(home), url], env={**os.environ, "FM_HOME": str(home)},
+                                text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+    assert [item["url"] for item in row(run, ask)["evidence"]] == [url]
+
 # Only a captain hold explains an idle priority project; a check failure on one row alerts and the rest still run.
 with tempfile.TemporaryDirectory() as temp:
     home = fresh_home(temp)
@@ -452,6 +584,11 @@ with tempfile.TemporaryDirectory() as temp:
     captain = add_ask(home, run, "p-captain", "project-priority", "captain-hold", "next task", task="")
     out = run("sweep").stdout
     assert other in out and captain not in out
+    page = home / "page.html"
+    run("page", "--output", str(page))
+    embedded = page.read_text().split('<script id="decision-page-data" type="application/json">', 1)[1]
+    coverage = {r["project"]: r["priority"] for r in json.loads(embedded.split("</script>", 1)[0])["rows"]}
+    assert coverage == {"other-hold": "idle", "captain-hold": "covered"}, coverage
     backlog = home / "data/backlog.md"
     backlog.rename(home / "data/backlog-real.md")
     backlog.symlink_to(home / "data/backlog-real.md")
