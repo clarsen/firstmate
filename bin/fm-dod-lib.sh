@@ -1149,9 +1149,35 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
   fm_dod_named_head_on_surviving_ref "$@"
 }
 
-# 1 when a no-mistakes or direct-PR ship done: names no PR/MR (a note starting
-# `PR <url>`) and the resolved repository records none (in a task with edit
-# members, a done naming no repository reads anchor_pr=, never pr=). Otherwise 0 when <line>
+# 0, printing the refusal, when a no-mistakes or direct-PR ship done: names no
+# PR/MR (a note starting `PR <url>`) and the repository it resolves to records
+# none (in a task with edit members, a done naming no repository reads
+# anchor_pr=, never pr=). A cheap read of <meta> and <line> only. Sets
+# FM_DOD_DONE_MATCHED=1, with FM_MEMBER_MATCH_*, when the note resolved to a
+# repository of a task with edit members, else FM_DOD_DONE_MATCHED=0.
+fm_dod_done_needs_pr() {  # <kind> <mode> <line> <meta>
+  local kind=$1 mode=$2 line=$3 meta=$4 key=pr
+  FM_DOD_DONE_MATCHED=0
+  if [ "$kind" = ship ] && [ -n "$meta" ] && [ -f "$meta" ] && fm_member_has_edit "$meta"; then
+    key=anchor_pr
+    if fm_member_resolve_done_note "$meta" "$(status_line_note "$line")"; then
+      FM_DOD_DONE_MATCHED=1
+      mode=$FM_MEMBER_MATCH_MODE
+      [ -z "$FM_MEMBER_MATCH_NAME" ] || key="member.$FM_MEMBER_MATCH_NAME.pr"
+    fi
+  fi
+  [ "$kind" = ship ] && [ "$(status_line_verb "$line")" = "done" ] \
+    && [ "$(fm_dod_meta_value "$meta" forge)" != external ] || return 1
+  case "$mode" in
+    no-mistakes|direct-PR) ;;
+    *) return 1 ;;
+  esac
+  [ -z "$(fm_dod_meta_value "$meta" "$key")" ] \
+    && ! fm_dod_pr_url_from_done_note "$(status_line_note "$line")" >/dev/null || return 1
+  printf '%s\n' "$FM_DOD_DONE_NEEDS_PR; complete the $mode delivery path"
+}
+
+# 1 when fm_dod_done_needs_pr refuses the done. Otherwise 0 when <line>
 # is not a ship done: to gate, when the task's meta records
 # forge=external and fm_dod_accept_external_review_done accepts it, when it
 # names the task's recorded PR whose head the forge holds, when it names a
@@ -1165,14 +1191,11 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha pr_key=pr own_pr_key=pr gerrit captured='' member=''
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha pr_key=pr gerrit captured='' member=''
+  ! fm_dod_done_needs_pr "$kind" "$mode" "$line" "$meta" || return 1
   # A task with edit members gates a done on the repository it names; one
   # naming none is its own repository's, whose PR is anchor_pr=.
-  if [ "$kind" = ship ] && [ -n "$meta" ] && [ -f "$meta" ] && fm_member_has_edit "$meta"; then
-    own_pr_key=anchor_pr
-  fi
-  if [ "$own_pr_key" = anchor_pr ] \
-    && fm_member_resolve_done_note "$meta" "$(status_line_note "$line")"; then
+  if [ "$FM_DOD_DONE_MATCHED" = 1 ]; then
     wt=$FM_MEMBER_MATCH_WORKTREE
     project=$FM_MEMBER_MATCH_PROJECT
     mode=$FM_MEMBER_MATCH_MODE
@@ -1182,19 +1205,6 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     else
       pr_key=anchor_pr
     fi
-    own_pr_key=$pr_key
-  fi
-  if [ "$kind" = ship ] && [ "$(status_line_verb "$line")" = "done" ] \
-    && [ "$(fm_dod_meta_value "$meta" forge)" != external ]; then
-    case "$mode" in
-      no-mistakes|direct-PR)
-        if [ -z "$(fm_dod_meta_value "$meta" "$own_pr_key")" ] \
-          && ! fm_dod_pr_url_from_done_note "$(status_line_note "$line")" >/dev/null; then
-          printf '%s\n' "$FM_DOD_DONE_NEEDS_PR; complete the $mode delivery path"
-          return 1
-        fi
-        ;;
-    esac
   fi
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   # local_done_head= pins the task's own repository; a local-only edit member

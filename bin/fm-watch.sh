@@ -3222,15 +3222,12 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
   done
 }
 
-# 0 when the DoD owner refuses <done-line> of task <task> for naming no PR/MR,
-# the same verdict bin/fm-crew-state.sh reports for an idle worker.
-handoff_done_needs_pr() {  # <meta> <task> <done-line>
-  local reason kind
+# 0 when the DoD owner refuses <done-line> for naming no PR/MR, the same
+# verdict bin/fm-crew-state.sh reports for an idle worker.
+handoff_done_needs_pr() {  # <meta> <done-line>
+  local kind
   kind=$(fm_meta_get "$1" kind)
-  reason=$(fm_dod_accept_ship_done "${kind:-ship}" "$(fm_meta_get "$1" mode)" "$(fm_meta_get "$1" worktree)" \
-    "$(fm_meta_get "$1" project)" "$3" "$STATE" "$2" "$1" 2>/dev/null) && return 1
-  case "$reason" in "$FM_DOD_DONE_NEEDS_PR; "*) return 0 ;; esac
-  return 1
+  fm_dod_done_needs_pr "${kind:-ship}" "$(fm_meta_get "$1" mode)" "$2" "$1" >/dev/null
 }
 
 # Delivery handoff. A PR/MR-mode ship whose newest event is a `done:` naming no
@@ -3242,7 +3239,7 @@ handoff_done_needs_pr() {  # <meta> <task> <done-line>
 # FM_HANDOFF_SETTLE_SECS (default 120) after it for direct-PR, the worker
 # is steered to finish its delivery path when the authoritative current state is
 # exactly that refusal (crew_done_awaits_delivery in fm-classify-lib.sh), or a
-# no-mistakes worker is busy without a matched run and fm_dod_accept_ship_done
+# no-mistakes worker is busy without a matched run and fm_dod_done_needs_pr
 # itself refuses its done for naming no PR/MR (handoff_done_needs_pr), the task has no open
 # captain call and no unread instruction already in its inbox. A ship's done
 # closes its own earlier decisions (the status fold's terminal rule), so none
@@ -3318,7 +3315,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
             'state: '*' · source: run-step · '*|'state: done'*)
               crew_resume_marker_write "$marker" closed "$now" "$last" || return 1; continue ;;
           esac
-          if ! handoff_done_needs_pr "$meta" "$task" "$last"; then
+          if ! handoff_done_needs_pr "$meta" "$last"; then
             crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
             continue
           fi
@@ -3363,7 +3360,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
               :
             elif crew_done_awaits_delivery "$task" "$line" >/dev/null \
               || { [[ "$line" == 'state: working · source: pane · '* ]] \
-                && handoff_done_needs_pr "$meta" "$task" "$last"; }; then
+                && handoff_done_needs_pr "$meta" "$last"; }; then
               mode=no-mistakes
             else
               crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
