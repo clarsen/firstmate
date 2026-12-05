@@ -1,0 +1,28 @@
+[15:59:43 BASE] code=/tmp/fm-lavish-live.bANnSU/base rev=c136fa75  lavish-axi 0.1.80
+[15:59:45 BASE] session url=http://127.0.0.1:14912/session/66c56cc2639977b6
+[15:59:51 BASE] headless chrome attached (auto-closes at t=25s)
+[15:59:52 BASE] poll_procs=0 runner_pids=[] results=0 wakes=0 lavish(status,pending,listener)=open,0,none
+[15:59:52 BASE] source-id=lavish-66c56cc2639977b6
+[15:59:53 BASE] arm: registered: lavish-66c56cc2639977b6 (lavish) armed: lavish-66c56cc2639977b6 artifact: /tmp/fm-lavish-live.bANnSU/runbase/art/board.html 
+[15:59:57 BASE] poll_procs=1 runner_pids=[3061325 3061987 ] results=0 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[16:00:10 BASE] browser closed
+[16:00:21 BASE] first round captured ~11s after close
+[16:00:24 BASE] poll_procs=0 runner_pids=[3061987 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,none
+[16:00:24 BASE] result lavish-66c56cc2639977b6.1.result:
+    session:
+      file: /tmp/fm-lavish-live.bANnSU/runbase/art/board.html
+      status: browser_disconnected
+    next_step: The Lavish review window was closed or disconnected. The session remains open and resumable; ask the user whether they want to reopen it or end the session. Do not reopen or end it without their direction.
+[16:00:24 BASE] observing 30s (pacing + listener persistence, no reconcile)
+[16:00:35 BASE] poll_procs=0 runner_pids=[] results=1 wakes=0 lavish(status,pending,listener)=open,0,none
+[16:00:47 BASE] poll_procs=0 runner_pids=[] results=1 wakes=0 lavish(status,pending,listener)=open,0,none
+[16:00:58 BASE] poll_procs=0 runner_pids=[] results=1 wakes=0 lavish(status,pending,listener)=open,0,none
+[16:00:59 BASE] second arm: registered: lavish-66c56cc2639977b6 (lavish) armed: lavish-66c56cc2639977b6 artifact: /tmp/fm-lavish-live.bANnSU/runbase/art/board.html 
+[16:01:03 BASE] poll_procs=1 runner_pids=[3131895 3132321 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[16:01:03 BASE] browser-equivalent feedback POST: {"status":"queued","pending_prompts":1,"chat":[],"ack_ids":[],"chat_revision":0}
+[16:01:09 BASE] poll_procs=0 runner_pids=[] results=2 wakes=1 lavish(status,pending,listener)=open,0,none
+[16:01:09 BASE] wake rows:
+    check: procevent lavish lavish-66c56cc2639977b6 2
+[16:01:09 BASE] runner at arm=[3061325 3061987 ] now=[]
+[16:01:09 BASE] teardown: lavish-axi end + stop
+[16:01:18 BASE] poll_procs=0 runner_pids=[] results=2 wakes=1 lavish(status,pending,listener)=

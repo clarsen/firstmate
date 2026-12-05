@@ -1,0 +1,28 @@
+[15:58:00 HEAD] code=/tmp/fm-lavish-live.bANnSU/head rev=5f2ba4bb  lavish-axi 0.1.80
+[15:58:02 HEAD] session url=http://127.0.0.1:14911/session/08a5aedb7b1f6dfd
+[15:58:08 HEAD] headless chrome attached (auto-closes at t=25s)
+[15:58:09 HEAD] poll_procs=0 runner_pids=[] results=0 wakes=0 lavish(status,pending,listener)=open,0,none
+[15:58:09 HEAD] source-id=lavish-08a5aedb7b1f6dfd
+[15:58:10 HEAD] arm: registered: lavish-08a5aedb7b1f6dfd (lavish) armed: lavish-08a5aedb7b1f6dfd artifact: /tmp/fm-lavish-live.bANnSU/runhead/art/board.html 
+[15:58:15 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=0 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:58:27 HEAD] browser closed
+[15:58:38 HEAD] first round captured ~11s after close
+[15:58:41 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:58:41 HEAD] result lavish-08a5aedb7b1f6dfd.1.result:
+    session:
+      file: /tmp/fm-lavish-live.bANnSU/runhead/art/board.html
+      status: browser_disconnected
+    next_step: The Lavish review window was closed or disconnected. The session remains open and resumable; ask the user whether they want to reopen it or end the session. Do not reopen or end it without their direction.
+[15:58:41 HEAD] observing 30s (pacing + listener persistence, no reconcile)
+[15:58:53 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:59:04 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:59:15 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:59:20 HEAD] second arm: registered: lavish-08a5aedb7b1f6dfd (lavish) still-listening: lavish-08a5aedb7b1f6dfd artifact: /tmp/fm-lavish-live.bANnSU/runhead/art/board.html note: an earlier listener is still live and serving this board; this registration takes effect only after the source is retired and armed again 
+[15:59:24 HEAD] poll_procs=1 runner_pids=[2940145 2940652 ] results=1 wakes=0 lavish(status,pending,listener)=open,0,agent-listener
+[15:59:24 HEAD] browser-equivalent feedback POST: {"status":"queued","pending_prompts":1,"chat":[],"ack_ids":[],"chat_revision":0}
+[15:59:29 HEAD] poll_procs=0 runner_pids=[2940652 ] results=2 wakes=1 lavish(status,pending,listener)=open,0,none
+[15:59:29 HEAD] wake rows:
+    check: procevent lavish lavish-08a5aedb7b1f6dfd 2
+[15:59:30 HEAD] runner at arm=[2940145 2940652 ] now=[2940652 ]
+[15:59:30 HEAD] teardown: lavish-axi end + stop
+[15:59:38 HEAD] poll_procs=0 runner_pids=[] results=2 wakes=1 lavish(status,pending,listener)=

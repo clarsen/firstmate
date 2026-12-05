@@ -1,6 +1,5 @@
 ok - reconcile refreshes at detached launch and still stops after owner lease expiry
 ok - ensure-listening refreshes at detached launch and still stops after owner lease expiry
-error: cannot confirm runner identity; source remains registered: lease-inherited-src
 ok - inherited runner callers cannot renew owner presence at detached startup
 ok - no configured source means no generated state and no process
 ok - one blocking completion yields exactly one bounded normalized event
@@ -8,6 +7,10 @@ ok - a home reached through a symlinked ancestor runs its sources normally
 not-autohandled: direct-src (left for the handler; still unacknowledged)
 ok - public start owns the process group recorded by its claim
 ok - public start never claims an inherited caller process group
+ok - concurrent publication of an identical queued result succeeds without changing the queue or recovery
+ok - publication checks queue presence inside the acknowledgement lock and retries a removed row
+ok - only matching result identity and payload suppress publication; generic repeated wakes remain distinct
+ok - without config/procevent-publish-once reconcile republishes a queued result on every call
 ok - an unhandled result survives restart and repeat drains, and only explicit acknowledgement stops its re-announcement
 ok - publication cannot race a handled acknowledgement
 ok - handled acknowledgement creation is private and fails safely
@@ -37,6 +40,8 @@ ok - a worker-owned board is armed once and re-armed only to acknowledge an open
 ok - a board close carrying the captain's real answer is still announced
 ok - the shipped poll governor bounds an instantly returning source
 ok - a transient Lavish poll interruption is retried quietly and never announced
+ok - the interruption with lavish-axi's help line is retried quietly too
+ok - output beyond the single help line surfaces instead of being retried
 ok - a staged worker reply is handed to the board once across quiet poll retries
 ok - a listener whose staged reply is gone polls the board without one
 ok - a listener that refuses its own setup leaves the staged reply for the next one
@@ -56,6 +61,7 @@ not-autohandled: stale-src (left for the handler; still unacknowledged)
 ok - stale-owner recovery removes abandoned output without displacing a live owner
 not-autohandled: cross-home-src (left for the handler; still unacknowledged)
 ok - cross-home stale recovery removes abandoned output from the old state directory
+not-autohandled: race-src (left for the handler; still unacknowledged)
 not-autohandled: race-src (left for the handler; still unacknowledged)
 ok - concurrent stale-claim replacement starts exactly one runner
 ok - an ambiguous leaderless group is preserved without replacement
@@ -131,5 +137,3 @@ registered: detached-attached-src (lavish)
 ok - an attached-start keeper stops refreshing after its parent exits
 ok - a detected ambiguous reused-PID group is not signalled
 not ok - the listener under test was not reparented away from its session (ppid 5242)
-PERL5LIB=~/tmp/fm-lab.zsEaA3/perl5 timeout 1500 bash   82.14s user 88.16s system 50% cpu 5:34.17 total
-exit=1
