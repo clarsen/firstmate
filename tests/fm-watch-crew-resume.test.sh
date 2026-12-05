@@ -300,6 +300,36 @@ test_handoff_done_naming_a_pr_is_not_steered() {
   pass "a no-mistakes done that names its PR is never treated as the handoff"
 }
 
+test_handoff_done_citing_another_pr_is_still_steered() {
+  local dir
+  dir=$(make_resume_case handoff-cites-pr)
+  add_worker "$dir" cites 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: fixed regression from PR #42, committed\n' > "$dir/state/cites.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed"
+  assert_equals 1 "$(sends "$dir" cites)" 'a refused done that only cites another PR is the handoff'
+  busy_event "$dir" cites busy
+  printf 'working [at=2100]: rework\ndone [at=2200]: fixed regression from PR #42, committed again\n' >> "$dir/state/cites.status"
+  tick "$dir" delivery_handoff_tick 2200 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "busy handoff tick failed"
+  assert_equals 2 "$(sends "$dir" cites)" 'a busy worker whose done only cites another PR is steered'
+  pass "a done that cites another PR without reporting its own is still steered"
+}
+
+test_handoff_busy_done_with_recorded_pr_is_not_steered() {
+  local dir
+  dir=$(make_resume_case handoff-recorded-pr)
+  add_worker "$dir" recorded 'kind=ship' 'mode=no-mistakes' 'pr=https://example.test/o/r/pull/7'
+  printf 'done [at=2000]: addressed review comments\n' > "$dir/state/recorded.status"
+  busy_event "$dir" recorded busy
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a task whose PR is recorded is not told to validate again'
+  assert_equals 0 "$(wakes "$dir")" 'a task whose PR is recorded queues no stall wake'
+  pass "a busy done on a task with a recorded PR is not the handoff"
+}
+
 test_handoff_unknown_pane_is_retried_then_steered() {
   local dir
   dir=$(make_resume_case handoff-unknown-pane)
@@ -573,6 +603,8 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_handoff_direct_pr_waits_for_settle_and_idle \
   test_handoff_unknown_run_step_is_not_a_started_run \
   test_handoff_done_naming_a_pr_is_not_steered \
+  test_handoff_done_citing_another_pr_is_still_steered \
+  test_handoff_busy_done_with_recorded_pr_is_not_steered \
   test_handoff_unknown_pane_is_retried_then_steered \
   test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
