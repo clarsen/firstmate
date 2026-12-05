@@ -3225,15 +3225,15 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 # no-mistakes ship it is the brief's own handoff, where the worker stops and
 # waits to be told to validate. That instruction needs no judgement, so it is
 # sent here rather than left to whichever turn next notices the refusal.
-# Once per done line, FM_HANDOFF_SETTLE_SECS (default 120) after it, the worker
+# Once per done line, immediately for no-mistakes and
+# FM_HANDOFF_SETTLE_SECS (default 120) after it for direct-PR, the worker
 # is steered to finish its delivery path when the authoritative current state is
-# exactly that refusal (crew_done_awaits_delivery in fm-classify-lib.sh, so an
-# attributed run or a later event is never steered over), the task has no open
-# captain call and no unread instruction already in its inbox, and its endpoint
-# does not read busy. A ship's done closes its own earlier decisions (the status
-# fold's terminal rule), so none can be open here. The settle gives a supervisor
-# that reads the done line first room to steer first. If the same refusal still
-# holds FM_HANDOFF_GRACE_SECS (default 600) after the steer, one
+# exactly that refusal (crew_done_awaits_delivery in fm-classify-lib.sh), or a
+# no-mistakes worker is busy without a matched run, the task has no open
+# captain call and no unread instruction already in its inbox. A ship's done
+# closes its own earlier decisions (the status fold's terminal rule), so none
+# can be open here. If a no-mistakes run has not started for the branch within
+# FM_HANDOFF_GRACE_SECS (default 600) after the steer, one
 # `check: delivery handoff stalled: ...` wake is queued for firstmate.
 # A done line is one episode: the first current-state read that is not the
 # refusal, or that finds the captain holding the task, closes it, so a lane
@@ -3246,7 +3246,7 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
   local now=${1:-} settle=${FM_HANDOFF_SETTLE_SECS:-120} grace=${FM_HANDOFF_GRACE_SECS:-600}
   local recheck=${FM_HANDOFF_RECHECK_SECS:-60}
-  local meta task statusf marker kind last at win line mode reason text
+  local meta task statusf marker kind last at win line mode reason text recorded_mode
   HANDOFF_REMINDER=
   if ! crew_resume_setting "$settle" || ! crew_resume_setting "$grace" || ! crew_resume_setting "$recheck"; then
     echo 'watcher: invalid delivery-handoff settings' >&2
@@ -3259,6 +3259,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
     marker="$STATE/$task.handoff-steered"
     statusf="$STATE/$task.status"
     kind=$(fm_meta_get "$meta" kind)
+    recorded_mode=$(fm_meta_get "$meta" mode)
     last=
     case "${kind:-ship}:$(fm_meta_get "$meta" mode)" in
       ship:|ship:no-mistakes|ship:direct-PR)
@@ -3285,17 +3286,30 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
         else
           [ "$((now - CREW_RESUME_AT))" -ge "$recheck" ] || continue
         fi
-        ! crew_resume_worker_busy "$meta" "$task" "$win" || continue
+        if [ "$recorded_mode" != no-mistakes ]; then
+          ! crew_resume_worker_busy "$meta" "$task" "$win" || continue
+        fi
         line=$(crew_resume_state_line "$task")
         case "$line" in
           state:*) ;;
           *) crew_resume_marker_write "$marker" overdue "$now" "$last" || return 1; continue ;;
         esac
-        if ! mode=$(crew_done_awaits_delivery "$task" "$line"); then
+        if [ "$recorded_mode" = no-mistakes ] \
+          && { [[ "$line" == 'state: '*' · source: run-step · '* ]] || [[ "$line" == 'state: done'* ]]; }; then
           crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
           continue
         fi
-        reason="check: delivery handoff stalled: $task declared done with no PR/MR, was steered to finish its $mode delivery, and still reads refused after the ${grace}s grace - inspect the worker"
+        if [ "$recorded_mode" = no-mistakes ]; then
+          mode=no-mistakes
+        elif ! mode=$(crew_done_awaits_delivery "$task" "$line"); then
+          crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+          continue
+        fi
+        if [ "$recorded_mode" = no-mistakes ]; then
+          reason="check: delivery handoff stalled: $task declared done with no PR/MR, was steered to finish its $mode delivery, and no matching run started after the ${grace}s grace - inspect the worker"
+        else
+          reason="check: delivery handoff stalled: $task declared done with no PR/MR, was steered to finish its $mode delivery, and still reads refused after the ${grace}s grace - inspect the worker"
+        fi
         fm_wake_append check "handoff:$task" "$reason" || return 1
         crew_resume_marker_write "$marker" escalated "$now" "$last" || return 1
         [ -n "$HANDOFF_REMINDER" ] || HANDOFF_REMINDER=$reason
@@ -3305,18 +3319,36 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
       *)
         at=$(status_line_at_epoch "$last") || at=$(stat_mtime "$statusf")
         case "$at" in ''|*[!0-9]*) at=$now ;; esac
-        [ "$((now - at))" -ge "$settle" ] || continue
+        if [ "$recorded_mode" != no-mistakes ]; then
+          [ "$((now - at))" -ge "$settle" ] || continue
+        fi
         ;;
     esac
     # Cheapest evidence first; the current-state read may make a bounded
     # no-mistakes call, so it runs only for a lane every file read admits.
     mode=
     if ! fm_task_inbox_oldest_unhandled "$STATE" "$task" >/dev/null \
-      && ! crew_resume_worker_busy "$meta" "$task" "$win"; then
+      && { [ "$recorded_mode" = no-mistakes ] || ! crew_resume_worker_busy "$meta" "$task" "$win"; }; then
       line=$(crew_resume_state_line "$task")
       case "$line" in
         state:*)
-          if ! mode=$(crew_done_awaits_delivery "$task" "$line") || task_captain_call_open "$task"; then
+          if task_captain_call_open "$task"; then
+            crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+            continue
+          fi
+          if [ "$recorded_mode" = no-mistakes ]; then
+            if [[ "$line" == 'state: '*' · source: run-step · '* ]] || [[ "$line" == 'state: done'* ]]; then
+              crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+              continue
+            fi
+            if mode=$(crew_done_awaits_delivery "$task" "$line") \
+              || [[ "$line" == 'state: working · source: pane · '* ]]; then
+              mode=no-mistakes
+            elif [[ "$line" == *'source: status-log'* ]]; then
+              crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+              continue
+            fi
+          elif ! mode=$(crew_done_awaits_delivery "$task" "$line"); then
             crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
             continue
           fi
