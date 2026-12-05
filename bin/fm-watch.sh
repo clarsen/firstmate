@@ -3239,7 +3239,7 @@ handoff_done_needs_pr() {  # <meta> <done-line>
 # FM_HANDOFF_SETTLE_SECS (default 120) after it for direct-PR, the worker
 # is steered to finish its delivery path when the authoritative current state is
 # exactly that refusal (crew_done_awaits_delivery in fm-classify-lib.sh), or a
-# no-mistakes worker is busy without a matched run and fm_dod_done_needs_pr
+# no-mistakes worker's pane reads busy or unknown without a matched run and fm_dod_done_needs_pr
 # itself refuses its done for naming no PR/MR (handoff_done_needs_pr), the task has no open
 # captain call and no unread instruction already in its inbox. A ship's done
 # closes its own earlier decisions (the status fold's terminal rule), so none
@@ -3247,12 +3247,13 @@ handoff_done_needs_pr() {  # <meta> <done-line>
 # FM_HANDOFF_GRACE_SECS (default 600) after the steer, one
 # `check: delivery handoff stalled: ...` wake is queued for firstmate.
 # A done line is one episode: the first current-state read that is not the
-# refusal (or, for no-mistakes, a working pane), or that finds the captain
+# refusal (or, for no-mistakes, a pane read), or that finds the captain
 # holding the task, closes it, so a lane that moved on is never steered and
 # never read again for that line. After a no-mistakes steer, a known run-step
 # state or a done closes it and anything else at the grace, including an
-# unverifiable run, is the stall. Before the steer, an unknown run-step or pane
-# read counts as unreadable until FM_HANDOFF_GRACE_SECS after the done line,
+# unverifiable run, is the stall. Before the steer, a pane read (working or
+# unknown) steers a done the DoD owner refuses for naming no PR/MR, and an
+# unknown run-step read counts as unreadable until FM_HANDOFF_GRACE_SECS after the done line,
 # when a done the DoD owner refuses for naming no PR/MR is the stall.
 # STATE/<task>.handoff-steered records the stage; a lane that cannot be judged
 # yet (unread instruction, busy endpoint, unreadable state) is retried, and the
@@ -3356,8 +3357,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
             continue
           fi
           if [ "$recorded_mode" = no-mistakes ]; then
-            if [[ "$line" == 'state: unknown · source: run-step'* ]] \
-              || [[ "$line" == 'state: unknown · source: pane'* ]]; then
+            if [[ "$line" == 'state: unknown · source: run-step'* ]]; then
               if [ "$((now - at))" -ge "$grace" ]; then
                 if ! handoff_done_needs_pr "$meta" "$last"; then
                   crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
@@ -3370,7 +3370,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
                 continue
               fi
             elif crew_done_awaits_delivery "$task" "$line" >/dev/null \
-              || { [[ "$line" == 'state: working · source: pane · '* ]] \
+              || { [[ "$line" == 'state: '*' · source: pane · '* ]] \
                 && handoff_done_needs_pr "$meta" "$last"; }; then
               mode=no-mistakes
             else

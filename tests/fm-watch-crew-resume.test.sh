@@ -330,35 +330,37 @@ test_handoff_busy_done_with_recorded_pr_is_not_steered() {
   pass "a busy done on a task with a recorded PR is not the handoff"
 }
 
-test_handoff_unknown_pane_is_retried_then_steered() {
-  local dir
+test_handoff_unknown_pane_is_steered_then_escalated() {
+  local dir out unknown='state: unknown · source: pane · harness state unavailable (unknown codex-unverified)'
   dir=$(make_resume_case handoff-unknown-pane)
-  add_worker "$dir" nm 'kind=ship' 'mode=no-mistakes'
-  printf 'done [at=2000]: committed the fix\n' > "$dir/state/nm.status"
-  tick "$dir" delivery_handoff_tick 2000 \
-    FM_FAKE_CREW_STATE='state: unknown · source: pane · harness state unavailable (stale)' >/dev/null \
-    || fail "handoff tick failed"
-  assert_equals 0 "$(sends "$dir")" 'an unreadable pane is not steered blind'
-  tick "$dir" delivery_handoff_tick 2060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the recheck"
-  assert_equals 1 "$(sends "$dir" nm)" 'an unknown pane read does not close the episode; the refusal is steered on the recheck'
-  pass "a transient unknown pane read at the handoff is retried, then steered"
+  add_worker "$dir" blind 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed abc1234\n' > "$dir/state/blind.status"
+  out=$(tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed"
+  assert_equals '' "$out" 'steering the worker wakes nobody'
+  assert_equals 1 "$(sends "$dir" blind)" 'a refused done is steered immediately even when the pane state cannot be read'
+  out=$(tick "$dir" delivery_handoff_tick 2600 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a run that never starts wakes firstmate at the grace'
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed later"
+  assert_equals 1 "$(sends "$dir")" 'the worker receives one steer'
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  pass "an unknown-pane worker is steered at once, and firstmate is woken once if no run starts"
 }
 
-test_handoff_persistently_unknown_pane_reaches_firstmate_once() {
-  local dir now out unknown='state: unknown · source: pane · harness state unavailable (unknown codex-unverified)'
+test_handoff_persistently_unknown_run_step_reaches_firstmate_once() {
+  local dir now out unknown='state: unknown · source: run-step · run inventory unavailable; run id: 01RUN'
   dir=$(make_resume_case handoff-unknown-forever)
   add_worker "$dir" blind 'kind=ship' 'mode=no-mistakes'
   printf 'done [at=2000]: committed abc1234\n' > "$dir/state/blind.status"
   for now in 2000 2060 2120 2599; do
     out=$(tick "$dir" delivery_handoff_tick "$now" FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed"
-    assert_equals '' "$out" 'an unreadable state inside the grace reports nothing'
+    assert_equals '' "$out" 'an unverifiable run inside the grace reports nothing'
   done
   out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
-  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a done left unreadable past the grace wakes firstmate'
+  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a done left unverifiable past the grace wakes firstmate'
   tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed later"
   assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
-  assert_equals 0 "$(sends "$dir")" 'a worker whose state cannot be read is not steered blind'
-  pass "a done whose state stays unreadable reaches firstmate once after the grace"
+  assert_equals 0 "$(sends "$dir")" 'a worker whose run cannot be verified is not steered over it'
+  pass "a done whose run stays unverifiable reaches firstmate once after the grace"
 }
 
 test_handoff_gone_endpoint_closes_without_retries() {
@@ -622,8 +624,8 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_handoff_done_naming_a_pr_is_not_steered \
   test_handoff_done_citing_another_pr_is_still_steered \
   test_handoff_busy_done_with_recorded_pr_is_not_steered \
-  test_handoff_unknown_pane_is_retried_then_steered \
-  test_handoff_persistently_unknown_pane_reaches_firstmate_once \
+  test_handoff_unknown_pane_is_steered_then_escalated \
+  test_handoff_persistently_unknown_run_step_reaches_firstmate_once \
   test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
   test_handoff_captain_held_task_is_not_steered \
