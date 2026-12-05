@@ -284,6 +284,20 @@ test_handoff_unknown_run_step_is_not_a_started_run() {
   pass "an unknown run-step read is retried, never taken as a started run"
 }
 
+test_handoff_unknown_pane_is_retried_then_steered() {
+  local dir
+  dir=$(make_resume_case handoff-unknown-pane)
+  add_worker "$dir" nm 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/nm.status"
+  tick "$dir" delivery_handoff_tick 2000 \
+    FM_FAKE_CREW_STATE='state: unknown · source: pane · harness state unavailable (stale)' >/dev/null \
+    || fail "handoff tick failed"
+  assert_equals 0 "$(sends "$dir")" 'an unreadable pane is not steered blind'
+  tick "$dir" delivery_handoff_tick 2060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the recheck"
+  assert_equals 1 "$(sends "$dir" nm)" 'an unknown pane read does not close the episode; the refusal is steered on the recheck'
+  pass "a transient unknown pane read at the handoff is retried, then steered"
+}
+
 test_handoff_gone_endpoint_closes_without_retries() {
   local dir
   dir=$(make_resume_case handoff-gone)
@@ -542,6 +556,7 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_handoff_done_is_steered_once test_handoff_direct_pr_names_its_own_path \
   test_handoff_direct_pr_waits_for_settle_and_idle \
   test_handoff_unknown_run_step_is_not_a_started_run \
+  test_handoff_unknown_pane_is_retried_then_steered \
   test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
   test_handoff_captain_held_task_is_not_steered \

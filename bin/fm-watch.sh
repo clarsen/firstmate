@@ -3239,8 +3239,8 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 # refusal (or, for no-mistakes, a working pane), or that finds the captain
 # holding the task, closes it, so a lane that moved on is never steered and
 # never read again for that line. After a no-mistakes steer, a known run-step
-# state or a done closes it and anything else at the grace is the stall; an
-# unknown run-step read (run not verifiable) counts as unreadable.
+# state or a done closes it and anything else at the grace is the stall. Before
+# the steer, an unknown run-step or pane read counts as unreadable.
 # STATE/<task>.handoff-steered records the stage; a lane that cannot be judged
 # yet (unread instruction, busy endpoint, unreadable state) is retried, and the
 # costly current-state read is taken at most once per FM_HANDOFF_RECHECK_SECS
@@ -3340,7 +3340,8 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
             continue
           fi
           if [ "$recorded_mode" = no-mistakes ]; then
-            if [[ "$line" == 'state: unknown · source: run-step'* ]]; then
+            if [[ "$line" == 'state: unknown · source: run-step'* ]] \
+              || [[ "$line" == 'state: unknown · source: pane'* ]]; then
               :
             elif crew_done_awaits_delivery "$task" "$line" >/dev/null \
               || [[ "$line" == 'state: working · source: pane · '* ]]; then
