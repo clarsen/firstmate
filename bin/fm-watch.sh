@@ -3252,7 +3252,8 @@ handoff_done_needs_pr() {  # <meta> <done-line>
 # never read again for that line. After a no-mistakes steer, a known run-step
 # state or a done closes it and anything else at the grace, including an
 # unverifiable run, is the stall. Before the steer, an unknown run-step or pane
-# read counts as unreadable.
+# read counts as unreadable until FM_HANDOFF_GRACE_SECS after the done line,
+# when a done the DoD owner refuses for naming no PR/MR is the stall.
 # STATE/<task>.handoff-steered records the stage; a lane that cannot be judged
 # yet (unread instruction, busy endpoint, unreadable state) is retried, and the
 # costly current-state read is taken at most once per FM_HANDOFF_RECHECK_SECS
@@ -3288,6 +3289,8 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
     win=$(fm_backend_target_of_meta "$meta")
     [ -n "$win" ] || continue
     crew_resume_marker_read "$marker" "$last"
+    at=$(status_line_at_epoch "$last") || at=$(stat_mtime "$statusf")
+    case "$at" in ''|*[!0-9]*) at=$now ;; esac
     case "$CREW_RESUME_STAGE" in
       escalated|closed) continue ;;
       steered|overdue)
@@ -3335,8 +3338,6 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
         ;;
       checked) [ "$((now - CREW_RESUME_AT))" -ge "$recheck" ] || continue ;;
       *)
-        at=$(status_line_at_epoch "$last") || at=$(stat_mtime "$statusf")
-        case "$at" in ''|*[!0-9]*) at=$now ;; esac
         if [ "$recorded_mode" != no-mistakes ]; then
           [ "$((now - at))" -ge "$settle" ] || continue
         fi
@@ -3357,7 +3358,17 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
           if [ "$recorded_mode" = no-mistakes ]; then
             if [[ "$line" == 'state: unknown · source: run-step'* ]] \
               || [[ "$line" == 'state: unknown · source: pane'* ]]; then
-              :
+              if [ "$((now - at))" -ge "$grace" ]; then
+                if ! handoff_done_needs_pr "$meta" "$last"; then
+                  crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+                  continue
+                fi
+                reason="check: delivery handoff stalled: $task declared done with no PR/MR, and its state stayed unreadable for the ${grace}s grace, so it was never steered to validate - inspect the worker"
+                fm_wake_append check "handoff:$task" "$reason" || return 1
+                crew_resume_marker_write "$marker" escalated "$now" "$last" || return 1
+                [ -n "$HANDOFF_REMINDER" ] || HANDOFF_REMINDER=$reason
+                continue
+              fi
             elif crew_done_awaits_delivery "$task" "$line" >/dev/null \
               || { [[ "$line" == 'state: working · source: pane · '* ]] \
                 && handoff_done_needs_pr "$meta" "$last"; }; then

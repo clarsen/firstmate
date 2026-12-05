@@ -344,6 +344,23 @@ test_handoff_unknown_pane_is_retried_then_steered() {
   pass "a transient unknown pane read at the handoff is retried, then steered"
 }
 
+test_handoff_persistently_unknown_pane_reaches_firstmate_once() {
+  local dir now out unknown='state: unknown · source: pane · harness state unavailable (unknown codex-unverified)'
+  dir=$(make_resume_case handoff-unknown-forever)
+  add_worker "$dir" blind 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed abc1234\n' > "$dir/state/blind.status"
+  for now in 2000 2060 2120 2599; do
+    out=$(tick "$dir" delivery_handoff_tick "$now" FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed"
+    assert_equals '' "$out" 'an unreadable state inside the grace reports nothing'
+  done
+  out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a done left unreadable past the grace wakes firstmate'
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed later"
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  assert_equals 0 "$(sends "$dir")" 'a worker whose state cannot be read is not steered blind'
+  pass "a done whose state stays unreadable reaches firstmate once after the grace"
+}
+
 test_handoff_gone_endpoint_closes_without_retries() {
   local dir
   dir=$(make_resume_case handoff-gone)
@@ -606,6 +623,7 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_handoff_done_citing_another_pr_is_still_steered \
   test_handoff_busy_done_with_recorded_pr_is_not_steered \
   test_handoff_unknown_pane_is_retried_then_steered \
+  test_handoff_persistently_unknown_pane_reaches_firstmate_once \
   test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
   test_handoff_captain_held_task_is_not_steered \
