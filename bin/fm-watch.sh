@@ -292,6 +292,8 @@ WATCH_HOME_EXISTED=0
 . "$SCRIPT_DIR/fm-x-lib.sh"
 # shellcheck source=bin/fm-check-lib.sh
 . "$SCRIPT_DIR/fm-check-lib.sh"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 # Parent-owned secondmate missed-report guards: durable pending-reply
 # expectations created by fm-send on marked secondmate requests. The tick is
 # cheap when no records exist and never scrapes secondmate conversation.
@@ -3221,7 +3223,8 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 }
 
 # Delivery handoff. A PR/MR-mode ship whose newest event is a `done:` naming no
-# PR/MR has not delivered: bin/fm-dod-lib.sh refuses that done, and for a
+# PR/MR (fm_dod_note_has_pr_reference; a done naming one is never a candidate)
+# has not delivered: bin/fm-dod-lib.sh refuses that done, and for a
 # no-mistakes ship it is the brief's own handoff, where the worker stops and
 # waits to be told to validate. That instruction needs no judgement, so it is
 # sent here rather than left to whichever turn next notices the refusal.
@@ -3239,8 +3242,9 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 # refusal (or, for no-mistakes, a working pane), or that finds the captain
 # holding the task, closes it, so a lane that moved on is never steered and
 # never read again for that line. After a no-mistakes steer, a known run-step
-# state or a done closes it and anything else at the grace is the stall. Before
-# the steer, an unknown run-step or pane read counts as unreadable.
+# state or a done closes it and anything else at the grace, including an
+# unverifiable run, is the stall. Before the steer, an unknown run-step or pane
+# read counts as unreadable.
 # STATE/<task>.handoff-steered records the stage; a lane that cannot be judged
 # yet (unread instruction, busy endpoint, unreadable state) is retried, and the
 # costly current-state read is taken at most once per FM_HANDOFF_RECHECK_SECS
@@ -3269,7 +3273,8 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
         [ -n "$(fm_meta_get "$meta" remote_host)" ] || last=$(last_status_line "$statusf")
         ;;
     esac
-    if [ "$(status_line_verb "$last")" != "done" ]; then
+    if [ "$(status_line_verb "$last")" != "done" ] \
+      || fm_dod_note_has_pr_reference "$(status_line_note "$last")"; then
       [ ! -e "$marker" ] || rm -f -- "$marker"
       continue
     fi
@@ -3299,8 +3304,7 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
         esac
         if [ "$recorded_mode" = no-mistakes ]; then
           case "$line" in
-            'state: unknown · source: run-step'*)
-              crew_resume_marker_write "$marker" overdue "$now" "$last" || return 1; continue ;;
+            'state: unknown · source: run-step'*) ;;
             'state: '*' · source: run-step · '*|'state: done'*)
               crew_resume_marker_write "$marker" closed "$now" "$last" || return 1; continue ;;
           esac

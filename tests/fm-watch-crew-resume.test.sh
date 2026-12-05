@@ -278,10 +278,26 @@ test_handoff_unknown_run_step_is_not_a_started_run() {
   tick "$dir" delivery_handoff_tick 2060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the recheck"
   assert_equals 1 "$(sends "$dir")" 'an unknown run-step read does not close the episode; the refusal is steered on the recheck'
   out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
-  assert_equals '' "$out" 'an unknown run-step read at the grace neither closes nor escalates'
-  out=$(tick "$dir" delivery_handoff_tick 2720 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed after the grace"
-  assert_contains "$out" 'check: delivery handoff stalled: nm ' 'firstmate is woken once the run is still not started'
-  pass "an unknown run-step read is retried, never taken as a started run"
+  assert_contains "$out" 'check: delivery handoff stalled: nm ' 'an unverifiable run at the grace wakes firstmate'
+  out=$(tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed after escalation"
+  assert_equals '' "$out" 'an unverifiable run is reported once'
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  pass "an unknown run-step read is never taken as a started run, before the steer or at the grace"
+}
+
+test_handoff_done_naming_a_pr_is_not_steered() {
+  local dir
+  dir=$(make_resume_case handoff-pr-done)
+  add_worker "$dir" shipped 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: PR https://example.test/o/r/pull/7 checks green\n' > "$dir/state/shipped.status"
+  busy_event "$dir" shipped busy
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a busy worker whose done names its PR is not told to validate again'
+  assert_equals 0 "$(wakes "$dir")" 'a delivered done queues no stall wake'
+  pass "a no-mistakes done that names its PR is never treated as the handoff"
 }
 
 test_handoff_unknown_pane_is_retried_then_steered() {
@@ -556,6 +572,7 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_handoff_done_is_steered_once test_handoff_direct_pr_names_its_own_path \
   test_handoff_direct_pr_waits_for_settle_and_idle \
   test_handoff_unknown_run_step_is_not_a_started_run \
+  test_handoff_done_naming_a_pr_is_not_steered \
   test_handoff_unknown_pane_is_retried_then_steered \
   test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
