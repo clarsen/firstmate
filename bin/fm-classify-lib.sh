@@ -2784,7 +2784,7 @@ crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
 }
 
 # The one spelling of the refusal a PR/MR-mode ship `done:` draws when it names
-# no PR/MR and follows none. bin/fm-dod-lib.sh's fm_dod_accept_ship_done mints it
+# no PR/MR and follows none. bin/fm-dod-lib.sh's fm_dod_done_needs_pr mints it
 # as `<this>; complete the <mode> delivery path`; crew_done_awaits_delivery below
 # is its only consumer.
 FM_DOD_DONE_NEEDS_PR='done declared without a PR/MR URL'
