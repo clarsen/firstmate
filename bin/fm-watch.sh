@@ -3236,8 +3236,11 @@ declared_wait_expiry_tick() {  # [now-epoch], for deterministic clock callers
 # FM_HANDOFF_GRACE_SECS (default 600) after the steer, one
 # `check: delivery handoff stalled: ...` wake is queued for firstmate.
 # A done line is one episode: the first current-state read that is not the
-# refusal, or that finds the captain holding the task, closes it, so a lane
-# that moved on is never steered and never read again for that line.
+# refusal (or, for no-mistakes, a working pane), or that finds the captain
+# holding the task, closes it, so a lane that moved on is never steered and
+# never read again for that line. After a no-mistakes steer, a known run-step
+# state or a done closes it and anything else at the grace is the stall; an
+# unknown run-step read (run not verifiable) counts as unreadable.
 # STATE/<task>.handoff-steered records the stage; a lane that cannot be judged
 # yet (unread instruction, busy endpoint, unreadable state) is retried, and the
 # costly current-state read is taken at most once per FM_HANDOFF_RECHECK_SECS
@@ -3294,20 +3297,20 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
           state:*) ;;
           *) crew_resume_marker_write "$marker" overdue "$now" "$last" || return 1; continue ;;
         esac
-        if [ "$recorded_mode" = no-mistakes ] \
-          && { [[ "$line" == 'state: '*' · source: run-step · '* ]] || [[ "$line" == 'state: done'* ]]; }; then
-          crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
-          continue
-        fi
         if [ "$recorded_mode" = no-mistakes ]; then
+          case "$line" in
+            'state: unknown · source: run-step'*)
+              crew_resume_marker_write "$marker" overdue "$now" "$last" || return 1; continue ;;
+            'state: '*' · source: run-step · '*|'state: done'*)
+              crew_resume_marker_write "$marker" closed "$now" "$last" || return 1; continue ;;
+          esac
           mode=no-mistakes
-        elif ! mode=$(crew_done_awaits_delivery "$task" "$line"); then
-          crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
-          continue
-        fi
-        if [ "$recorded_mode" = no-mistakes ]; then
           reason="check: delivery handoff stalled: $task declared done with no PR/MR, was steered to finish its $mode delivery, and no matching run started after the ${grace}s grace - inspect the worker"
         else
+          if ! mode=$(crew_done_awaits_delivery "$task" "$line"); then
+            crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
+            continue
+          fi
           reason="check: delivery handoff stalled: $task declared done with no PR/MR, was steered to finish its $mode delivery, and still reads refused after the ${grace}s grace - inspect the worker"
         fi
         fm_wake_append check "handoff:$task" "$reason" || return 1
@@ -3337,14 +3340,12 @@ delivery_handoff_tick() {  # [now-epoch], for deterministic clock callers
             continue
           fi
           if [ "$recorded_mode" = no-mistakes ]; then
-            if [[ "$line" == 'state: '*' · source: run-step · '* ]] || [[ "$line" == 'state: done'* ]]; then
-              crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
-              continue
-            fi
-            if mode=$(crew_done_awaits_delivery "$task" "$line") \
+            if [[ "$line" == 'state: unknown · source: run-step'* ]]; then
+              :
+            elif crew_done_awaits_delivery "$task" "$line" >/dev/null \
               || [[ "$line" == 'state: working · source: pane · '* ]]; then
               mode=no-mistakes
-            elif [[ "$line" == *'source: status-log'* ]]; then
+            else
               crew_resume_marker_write "$marker" closed "$now" "$last" || return 1
               continue
             fi

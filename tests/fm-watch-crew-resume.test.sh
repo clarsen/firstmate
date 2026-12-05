@@ -250,6 +250,53 @@ test_handoff_direct_pr_names_its_own_path() {
   pass "a direct-PR ship is steered to push and open its PR"
 }
 
+test_handoff_direct_pr_waits_for_settle_and_idle() {
+  local dir
+  dir=$(make_resume_case handoff-direct-settle)
+  add_worker "$dir" direct 'kind=ship' 'mode=direct-PR'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/direct.status"
+  tick "$dir" delivery_handoff_tick 2119 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed inside the settle"
+  assert_equals 0 "$(sends "$dir")" 'a direct-PR done is left for its supervisor inside the settle'
+  [ ! -s "$dir/crew-state.log" ] || fail "the current state was read inside the settle"
+  busy_event "$dir" direct busy
+  tick "$dir" delivery_handoff_tick 2120 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed while busy"
+  assert_equals 0 "$(sends "$dir")" 'a busy direct-PR worker is not steered'
+  [ ! -s "$dir/crew-state.log" ] || fail "a busy direct-PR lane spent a current-state read"
+  busy_event "$dir" direct idle
+  tick "$dir" delivery_handoff_tick 2180 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed once idle"
+  assert_equals 1 "$(sends "$dir" direct)" 'a direct-PR worker is steered once the settle passed and it is idle'
+  pass "a direct-PR done waits for the settle and for the worker to be idle"
+}
+
+test_handoff_unknown_run_step_is_not_a_started_run() {
+  local dir out unknown='state: unknown · source: run-step · run inventory unavailable; run id: 01RUN'
+  dir=$(make_resume_case handoff-unknown-run)
+  add_worker "$dir" nm 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/nm.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed"
+  assert_equals 0 "$(sends "$dir")" 'an unverifiable run is not steered over'
+  tick "$dir" delivery_handoff_tick 2060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the recheck"
+  assert_equals 1 "$(sends "$dir")" 'an unknown run-step read does not close the episode; the refusal is steered on the recheck'
+  out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_equals '' "$out" 'an unknown run-step read at the grace neither closes nor escalates'
+  out=$(tick "$dir" delivery_handoff_tick 2720 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed after the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: nm ' 'firstmate is woken once the run is still not started'
+  pass "an unknown run-step read is retried, never taken as a started run"
+}
+
+test_handoff_gone_endpoint_closes_without_retries() {
+  local dir
+  dir=$(make_resume_case handoff-gone)
+  add_worker "$dir" gone 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/gone.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: unknown · source: none · backend target gone' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a lane with no endpoint is not steered'
+  assert_equals 1 "$(wc -l < "$dir/crew-state.log" | tr -d ' ')" 'a gone endpoint closes its done line after one state read'
+  pass "a no-mistakes done whose endpoint is gone is closed, not re-read forever"
+}
+
 test_handoff_is_not_steered_without_the_refusal() {
   local dir task
   dir=$(make_resume_case handoff-skip)
@@ -493,6 +540,9 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_busy_secondmate_and_remote_workers_are_not_rung \
   test_failed_steer_is_retried_and_bad_settings_refuse \
   test_handoff_done_is_steered_once test_handoff_direct_pr_names_its_own_path \
+  test_handoff_direct_pr_waits_for_settle_and_idle \
+  test_handoff_unknown_run_step_is_not_a_started_run \
+  test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
   test_handoff_captain_held_task_is_not_steered \
   test_handoff_stalled_reaches_firstmate_once test_no_mistakes_busy_without_run_still_escalates \
