@@ -226,9 +226,8 @@ test_handoff_done_is_steered_once() {
   add_worker "$dir" ship 'kind=ship' 'mode=no-mistakes'
   printf 'working [at=1000]: implementing\ndone [at=2000]: committed abc1234; 12 tests pass\n' \
     > "$dir/state/ship.status"
-  out=$(tick "$dir" delivery_handoff_tick 2119 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed inside the settle"
-  assert_equals 0 "$(sends "$dir")" 'a fresh done is left for its supervisor inside the settle'
-  [ ! -s "$dir/crew-state.log" ] || fail "the current state was read inside the settle"
+  out=$(tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed immediately"
+  assert_equals 1 "$(sends "$dir")" 'a no-mistakes done is steered immediately'
   out=$(tick "$dir" delivery_handoff_tick 2120 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed"
   assert_equals '' "$out" 'steering the worker wakes nobody'
   assert_equals 1 "$(sends "$dir" ship)" 'a done naming no PR/MR is steered to finish delivery'
@@ -249,6 +248,132 @@ test_handoff_direct_pr_names_its_own_path() {
   assert_contains "$(cat "$dir/send.log")" 'the direct-PR delivery is not finished' 'a direct-PR ship is told to open its PR'
   assert_not_contains "$(cat "$dir/send.log")" 'no-mistakes' 'a direct-PR ship is not sent to a pipeline it does not use'
   pass "a direct-PR ship is steered to push and open its PR"
+}
+
+test_handoff_direct_pr_waits_for_settle_and_idle() {
+  local dir
+  dir=$(make_resume_case handoff-direct-settle)
+  add_worker "$dir" direct 'kind=ship' 'mode=direct-PR'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/direct.status"
+  tick "$dir" delivery_handoff_tick 2119 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed inside the settle"
+  assert_equals 0 "$(sends "$dir")" 'a direct-PR done is left for its supervisor inside the settle'
+  [ ! -s "$dir/crew-state.log" ] || fail "the current state was read inside the settle"
+  busy_event "$dir" direct busy
+  tick "$dir" delivery_handoff_tick 2120 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed while busy"
+  assert_equals 0 "$(sends "$dir")" 'a busy direct-PR worker is not steered'
+  [ ! -s "$dir/crew-state.log" ] || fail "a busy direct-PR lane spent a current-state read"
+  busy_event "$dir" direct idle
+  tick "$dir" delivery_handoff_tick 2180 FM_FAKE_CREW_STATE="$REFUSED_DIRECT" >/dev/null || fail "handoff tick failed once idle"
+  assert_equals 1 "$(sends "$dir" direct)" 'a direct-PR worker is steered once the settle passed and it is idle'
+  pass "a direct-PR done waits for the settle and for the worker to be idle"
+}
+
+test_handoff_unknown_run_step_is_not_a_started_run() {
+  local dir out unknown='state: unknown · source: run-step · run inventory unavailable; run id: 01RUN'
+  dir=$(make_resume_case handoff-unknown-run)
+  add_worker "$dir" nm 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/nm.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed"
+  assert_equals 0 "$(sends "$dir")" 'an unverifiable run is not steered over'
+  tick "$dir" delivery_handoff_tick 2060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the recheck"
+  assert_equals 1 "$(sends "$dir")" 'an unknown run-step read does not close the episode; the refusal is steered on the recheck'
+  out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: nm ' 'an unverifiable run at the grace wakes firstmate'
+  out=$(tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed after escalation"
+  assert_equals '' "$out" 'an unverifiable run is reported once'
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  pass "an unknown run-step read is never taken as a started run, before the steer or at the grace"
+}
+
+test_handoff_done_naming_a_pr_is_not_steered() {
+  local dir
+  dir=$(make_resume_case handoff-pr-done)
+  add_worker "$dir" shipped 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: PR https://example.test/o/r/pull/7 checks green\n' > "$dir/state/shipped.status"
+  busy_event "$dir" shipped busy
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a busy worker whose done names its PR is not told to validate again'
+  assert_equals 0 "$(wakes "$dir")" 'a delivered done queues no stall wake'
+  pass "a no-mistakes done that names its PR is never treated as the handoff"
+}
+
+test_handoff_done_citing_another_pr_is_still_steered() {
+  local dir
+  dir=$(make_resume_case handoff-cites-pr)
+  add_worker "$dir" cites 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: fixed regression from PR #42, committed\n' > "$dir/state/cites.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed"
+  assert_equals 1 "$(sends "$dir" cites)" 'a refused done that only cites another PR is the handoff'
+  busy_event "$dir" cites busy
+  printf 'working [at=2100]: rework\ndone [at=2200]: fixed regression from PR #42, committed again\n' >> "$dir/state/cites.status"
+  tick "$dir" delivery_handoff_tick 2200 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "busy handoff tick failed"
+  assert_equals 2 "$(sends "$dir" cites)" 'a busy worker whose done only cites another PR is steered'
+  pass "a done that cites another PR without reporting its own is still steered"
+}
+
+test_handoff_busy_done_with_recorded_pr_is_not_steered() {
+  local dir
+  dir=$(make_resume_case handoff-recorded-pr)
+  add_worker "$dir" recorded 'kind=ship' 'mode=no-mistakes' 'pr=https://example.test/o/r/pull/7'
+  printf 'done [at=2000]: addressed review comments\n' > "$dir/state/recorded.status"
+  busy_event "$dir" recorded busy
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a task whose PR is recorded is not told to validate again'
+  assert_equals 0 "$(wakes "$dir")" 'a task whose PR is recorded queues no stall wake'
+  pass "a busy done on a task with a recorded PR is not the handoff"
+}
+
+test_handoff_unknown_pane_is_steered_then_escalated() {
+  local dir out unknown='state: unknown · source: pane · harness state unavailable (unknown codex-unverified)'
+  dir=$(make_resume_case handoff-unknown-pane)
+  add_worker "$dir" blind 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed abc1234\n' > "$dir/state/blind.status"
+  out=$(tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed"
+  assert_equals '' "$out" 'steering the worker wakes nobody'
+  assert_equals 1 "$(sends "$dir" blind)" 'a refused done is steered immediately even when the pane state cannot be read'
+  out=$(tick "$dir" delivery_handoff_tick 2600 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a run that never starts wakes firstmate at the grace'
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed later"
+  assert_equals 1 "$(sends "$dir")" 'the worker receives one steer'
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  pass "an unknown-pane worker is steered at once, and firstmate is woken once if no run starts"
+}
+
+test_handoff_persistently_unknown_run_step_reaches_firstmate_once() {
+  local dir now out unknown='state: unknown · source: run-step · run inventory unavailable; run id: 01RUN'
+  dir=$(make_resume_case handoff-unknown-forever)
+  add_worker "$dir" blind 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed abc1234\n' > "$dir/state/blind.status"
+  for now in 2000 2060 2120 2599; do
+    out=$(tick "$dir" delivery_handoff_tick "$now" FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed"
+    assert_equals '' "$out" 'an unverifiable run inside the grace reports nothing'
+  done
+  out=$(tick "$dir" delivery_handoff_tick 2660 FM_FAKE_CREW_STATE="$unknown") || fail "handoff tick failed at the grace"
+  assert_contains "$out" 'check: delivery handoff stalled: blind ' 'a done left unverifiable past the grace wakes firstmate'
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$unknown" >/dev/null || fail "handoff tick failed later"
+  assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
+  assert_equals 0 "$(sends "$dir")" 'a worker whose run cannot be verified is not steered over it'
+  pass "a done whose run stays unverifiable reaches firstmate once after the grace"
+}
+
+test_handoff_gone_endpoint_closes_without_retries() {
+  local dir
+  dir=$(make_resume_case handoff-gone)
+  add_worker "$dir" gone 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/gone.status"
+  tick "$dir" delivery_handoff_tick 2000 FM_FAKE_CREW_STATE='state: unknown · source: none · backend target gone' >/dev/null \
+    || fail "handoff tick failed"
+  tick "$dir" delivery_handoff_tick 9000 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed later"
+  assert_equals 0 "$(sends "$dir")" 'a lane with no endpoint is not steered'
+  assert_equals 1 "$(wc -l < "$dir/crew-state.log" | tr -d ' ')" 'a gone endpoint closes its done line after one state read'
+  pass "a no-mistakes done whose endpoint is gone is closed, not re-read forever"
 }
 
 test_handoff_is_not_steered_without_the_refusal() {
@@ -272,19 +397,19 @@ test_handoff_is_not_steered_without_the_refusal() {
     FM_FAKE_CREW_STATE_finished='state: done · source: status-log · PR https://example.test/o/r/pull/7 checks green' \
     FM_FAKE_CREW_STATE_running='state: working · source: run-step · validating (running) · run: 01RUN' \
     FM_FAKE_CREW_STATE_quoted='state: blocked · source: status-log · worker said: done declared without a PR/MR URL; complete the no-mistakes delivery path' \
+    FM_FAKE_CREW_STATE_busy='state: working · source: run-step · validating (running) · run: 01RUN' \
     >/dev/null || fail "handoff tick failed"
   assert_equals 0 "$(sends "$dir")" \
-    "only the exact refusal on an idle lane with no unread instruction is steered; steered: $(cut -f1 "$dir/send.log" 2>/dev/null | tr '\n' ' ')"
+    "only a no-PR handoff without a matched run or unread instruction is steered; steered: $(cut -f1 "$dir/send.log" 2>/dev/null | tr '\n' ' ')"
   # The cheap file evidence is read first: lanes it rules out cost no state read.
-  assert_no_regex '^(unread|busy|local|scout)$' "$dir/crew-state.log" \
-    'a lane the inbox, busy record, kind or delivery mode rules out spent a current-state read'
-  # A lane that could not be judged yet is retried: once the busy worker is
-  # idle it is steered, while a lane a state read ruled out stays closed.
+  assert_no_regex '^(unread|local|scout)$' "$dir/crew-state.log" \
+    'a lane the inbox, kind or delivery mode rules out spent a current-state read'
+  # A matched run closes its done-line episode even if the worker later goes idle.
   busy_event "$dir" busy idle
   tick "$dir" delivery_handoff_tick 9060 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed on the retry"
-  assert_equals 1 "$(sends "$dir" busy)" 'a worker that was busy at the handoff is steered once it is idle'
-  assert_equals 1 "$(sends "$dir")" 'a lane whose state read was not the refusal was steered on a later tick'
-  pass "a finished, validating, already-instructed, busy, local-only or scout lane is never steered"
+  assert_equals 0 "$(sends "$dir" busy)" 'a matching run closes the handoff even if the worker later becomes idle'
+  assert_equals 0 "$(sends "$dir")" 'a lane whose state read proved a run is never steered'
+  pass "a finished, validating, already-instructed, local-only or scout lane is never steered"
 }
 
 test_handoff_captain_held_task_is_not_steered() {
@@ -317,13 +442,35 @@ test_handoff_stalled_reaches_firstmate_once() {
   tick "$dir" delivery_handoff_tick 3000 FM_FAKE_CREW_STATE="$REFUSED_NM" >/dev/null || fail "handoff tick failed"
   assert_equals 1 "$(sends "$dir")" 'the worker was steered'
   out=$(tick "$dir" delivery_handoff_tick 3600 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed at the grace"
-  assert_equals 'check: delivery handoff stalled: stuck declared done with no PR/MR, was steered to finish its no-mistakes delivery, and still reads refused after the 600s grace - inspect the worker' \
+  assert_equals 'check: delivery handoff stalled: stuck declared done with no PR/MR, was steered to finish its no-mistakes delivery, and no matching run started after the 600s grace - inspect the worker' \
     "$out" 'a steered lane that still holds the refusal reaches firstmate'
   out=$(tick "$dir" delivery_handoff_tick 99999 FM_FAKE_CREW_STATE="$REFUSED_NM") || fail "handoff tick failed after escalation"
   assert_equals '' "$out" 'a stalled handoff is reported once'
   assert_equals 1 "$(sends "$dir")" 'a stalled handoff is never steered a second time'
   assert_equals 1 "$(wakes "$dir")" 'exactly one wake is queued'
   pass "a handoff that stays refused after its steer reaches firstmate once"
+}
+
+test_no_mistakes_busy_without_run_still_escalates() {
+  local dir out
+  dir=$(make_resume_case handoff-busy-no-run)
+  add_worker "$dir" commit 'kind=ship' 'mode=no-mistakes'
+  printf 'done [at=2000]: committed the fix\n' > "$dir/state/commit.status"
+  busy_event "$dir" commit busy
+  tick "$dir" delivery_handoff_tick 2000 \
+    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail 'busy handoff tick failed'
+  assert_equals 1 "$(sends "$dir" commit)" 'the validation steer does not wait for the worker to go idle'
+  out=$(tick "$dir" delivery_handoff_tick 2600 \
+    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy') \
+    || fail 'busy grace tick failed'
+  assert_contains "$out" 'no matching run started' 'a busy pane does not prove the pipeline started'
+  tick "$dir" delivery_handoff_tick 9000 \
+    FM_FAKE_CREW_STATE='state: working · source: pane · harness busy' >/dev/null \
+    || fail 'busy repeated tick failed'
+  assert_equals 1 "$(sends "$dir" commit)" 'the worker receives one steer'
+  assert_equals 1 "$(wakes "$dir")" 'firstmate receives one escalation'
+  pass 'a busy worker with no matching run receives one steer and one escalation'
 }
 
 test_handoff_that_moved_on_is_closed() {
@@ -472,9 +619,18 @@ fm_test_run test_wait_before_its_time_is_quiet \
   test_busy_secondmate_and_remote_workers_are_not_rung \
   test_failed_steer_is_retried_and_bad_settings_refuse \
   test_handoff_done_is_steered_once test_handoff_direct_pr_names_its_own_path \
+  test_handoff_direct_pr_waits_for_settle_and_idle \
+  test_handoff_unknown_run_step_is_not_a_started_run \
+  test_handoff_done_naming_a_pr_is_not_steered \
+  test_handoff_done_citing_another_pr_is_still_steered \
+  test_handoff_busy_done_with_recorded_pr_is_not_steered \
+  test_handoff_unknown_pane_is_steered_then_escalated \
+  test_handoff_persistently_unknown_run_step_reaches_firstmate_once \
+  test_handoff_gone_endpoint_closes_without_retries \
   test_handoff_is_not_steered_without_the_refusal \
   test_handoff_captain_held_task_is_not_steered \
-  test_handoff_stalled_reaches_firstmate_once test_handoff_that_moved_on_is_closed \
+  test_handoff_stalled_reaches_firstmate_once test_no_mistakes_busy_without_run_still_escalates \
+  test_handoff_that_moved_on_is_closed \
   test_handoff_unreadable_state_is_retried_on_the_recheck_interval \
   test_watcher_rings_then_reports_without_a_stale_alarm \
   test_watcher_holds_the_stale_recheck_through_the_slack
