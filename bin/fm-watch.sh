@@ -2467,8 +2467,32 @@ busy_stream_snapshot_current() {  # <task> <observed snapshot>
   [ "$(( $(date +%s) - ts ))" -ge "$STREAM_SILENT_MAX_SECS" ]
 }
 
-page_sweep_wake_unqueued() {
-  ! fm_wake_queued_keys_locked check | grep -Fx page-listener-sweep >/dev/null
+# Run the page-listener sweep and report each stale page or sweep failure once.
+# The ledger holds the set last seen, so a repeat heartbeat stays quiet while a
+# newly stale page, or a failure after recovery, queues and wakes again.
+page_sweep_tick() {
+  local out rc=0 ledger current new reason
+  PAGE_SWEEP_REPORT=
+  ledger="$STATE/.page-sweep-reported"
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-procevent.sh" sweep-pages 2>&1) || rc=$?
+  current=$(
+    printf '%s\n' "$out" | sed -n 's/^stale-page: \([^ ]*\) .*/\1/p'
+    [ "$rc" -eq 0 ] || printf 'sweep-failed\n'
+  )
+  current=$(printf '%s\n' "$current" | sed '/^$/d' | LC_ALL=C sort -u)
+  new=$(printf '%s\n' "$current" | sed '/^$/d' \
+    | LC_ALL=C comm -23 - <(cat "$ledger" 2>/dev/null))
+  if [ -n "$new" ]; then
+    reason="check: page-listener-sweep reported $(printf '%s\n' "$new" | paste -sd ' ' -); run bin/fm-procevent.sh sweep-pages for details"
+    fm_wake_append check page-listener-sweep "$reason" || return 1
+    PAGE_SWEEP_REPORT=$reason
+  fi
+  if [ -z "$current" ]; then
+    rm -f -- "$ledger" || return 1
+  elif [ "$current" != "$(cat "$ledger" 2>/dev/null)" ]; then
+    printf '%s\n' "$current" > "$ledger.tmp" && mv -f -- "$ledger.tmp" "$ledger" || return 1
+  fi
 }
 
 # A declared wait no longer explains quiet when its run is parked at a human-owed
@@ -5381,8 +5405,8 @@ EOF
 
   # Heartbeat: the watcher runs a cheap fleet-scan and the page-listener sweep
   # at a regular cadence no matter what. The sweep reports aged pages without a
-  # live question as at most one queued check wake; bin/fm-procevent.sh owns the
-  # retirement rule and threshold. Time-based via .last-heartbeat mtime; interval doubles per consecutive
+  # live question, or a sweep failure, once (page_sweep_tick);
+  # bin/fm-procevent.sh owns the retirement rule and threshold. Time-based via .last-heartbeat mtime; interval doubles per consecutive
   # no-change heartbeat (idle fleet) up to HEARTBEAT_MAX, and resets on any
   # surfaced non-heartbeat wake or actionable heartbeat backstop.
   streak=$(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0)
@@ -5390,20 +5414,8 @@ EOF
   hb=$(( HEARTBEAT * (1 << streak) ))
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
-    page_sweep_result=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$SCRIPT_DIR/fm-procevent.sh" sweep-pages 2>&1)
-    page_sweep_rc=$?
-    page_sweep_wake=
-    if [ "$page_sweep_rc" -ne 0 ]; then
-      page_sweep_wake="check: page-listener-sweep failed; run bin/fm-procevent.sh sweep-pages for details"
-    elif [[ "$page_sweep_result" == *stale-page:* ]]; then
-      page_sweep_wake="check: page-listener-sweep found old pages without a live question; run bin/fm-procevent.sh sweep-pages for details"
-    fi
-    if [ -n "$page_sweep_wake" ]; then
-      page_sweep_append_status=0
-      fm_wake_append_guarded page_sweep_wake_unqueued check page-listener-sweep "$page_sweep_wake" || page_sweep_append_status=$?
-      [ "$page_sweep_append_status" -eq 0 ] || [ "$page_sweep_append_status" -eq 3 ] || exit 1
-    fi
+    page_sweep_tick || exit 1
+    [ -z "$PAGE_SWEEP_REPORT" ] || wake "$PAGE_SWEEP_REPORT"
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

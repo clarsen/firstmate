@@ -1581,7 +1581,7 @@ command_bind_page() {  # <source-id> <page-payload>
     fi
     fm_procevent_source_lock_release "$old_source"
     CAPTAIN_PAGE_LOCK_ID=
-    "$SCRIPT_DIR/fm-procevent.sh" retire-page-if-closed "$old_source" >/dev/null \
+    "$SCRIPT_DIR/fm-procevent.sh" retire "$old_source" --if-page-closed >/dev/null \
       || : # Other keys on the older page may still be open.
   done
   printf 'page-bound: %s\n' "$source"

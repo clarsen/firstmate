@@ -247,7 +247,7 @@ An answer captured by the page's own runner leaves that page for `fm-procevent.s
 A failed retirement check never fails the settled answer; it warns and leaves the page to the heartbeat sweep.
 The process-event runner owns the single retirement check: every remaining bound key needs durable closure evidence, and any open or unknown key keeps the listener registered.
 The check can read the configured Done archive to recognize a held task closed elsewhere after retention removed it from the active backlog.
-Each supervision heartbeat repeats the check and reports pages older than seven days with no live question, keeping at most one queued `page-listener-sweep` check wake.
+Each supervision heartbeat repeats the check and reports pages older than seven days with no live question, waking firstmate with a `page-listener-sweep` check only when a stale page or a sweep failure is newly seen.
 For an older page without a binding, the sweep retires its listener only if every embedded key names a closed task; otherwise it reports the aged page and preserves its listener.
 The persistent Bearings board has no page-key binding and is excluded from this retirement path.
 

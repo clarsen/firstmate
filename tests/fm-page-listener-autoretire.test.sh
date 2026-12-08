@@ -227,3 +227,44 @@ source_exists "$home" "$unknown_source" || fail "a legacy page with an unknown q
 case "$out" in *"stale-page: $unknown_source "*) ;; *) fail "the sweep did not report an old page without a live question: $out" ;; esac
 case "$out" in *"stale-page: $live_source "*) fail "the sweep reported a page with a live question" ;; esac
 pass "legacy pages require closed task proof; old unknown pages are reported"
+
+age_binding() {  # <home> <source-id>
+  local binding="$1/state/decision-bindings/$2.page.json"
+  jq '.created = 1577836800' "$binding" > "$1/binding.tmp" && mv "$1/binding.tmp" "$binding"
+}
+
+sweep_rows() {  # <home>; count queued page-listener-sweep check wakes
+  awk -F '\t' '$3 == "check" && $4 == "page-listener-sweep" { n++ } END { print n + 0 }' \
+    "$1/state/.wake-queue" 2>/dev/null || printf '0\n'
+}
+
+home=$(make_home sweep-report-once)
+mkdir -p "$home/config"
+payload "$home/first.json" first-unknown
+payload "$home/second.json" second-unknown
+arm_page "$home" first-page "$home/first.json"
+age_binding "$home" first-page
+(
+  export FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" FM_PROCEVENT_CLAIM_ROOT="$home/claims" \
+    REAL_TASKS_AXI="$TASKS_AXI_BIN"
+  # shellcheck source=bin/fm-watch.sh
+  . "$ROOT/bin/fm-watch.sh"
+  page_sweep_tick || fail "the first heartbeat sweep failed"
+  case "$PAGE_SWEEP_REPORT" in *first-page*) ;; *) fail "a newly stale page did not wake firstmate: $PAGE_SWEEP_REPORT" ;; esac
+  [ "$(sweep_rows "$home")" = 1 ] || fail "a newly stale page did not queue exactly one sweep report"
+  : > "$home/state/.wake-queue"
+  page_sweep_tick || fail "the repeat heartbeat sweep failed"
+  [ -z "$PAGE_SWEEP_REPORT" ] || fail "an already reported stale page woke firstmate again: $PAGE_SWEEP_REPORT"
+  [ "$(sweep_rows "$home")" = 0 ] || fail "an already reported stale page was queued again after acknowledgement"
+  arm_page "$home" second-page "$home/second.json"
+  age_binding "$home" second-page
+  page_sweep_tick || fail "the heartbeat sweep after a second stale page failed"
+  case "$PAGE_SWEEP_REPORT" in
+    *second-page*) ;;
+    *) fail "a second stale page did not wake firstmate: $PAGE_SWEEP_REPORT" ;;
+  esac
+  case "$PAGE_SWEEP_REPORT" in *first-page*) fail "the new report repeated an already reported page" ;; esac
+  [ "$(sweep_rows "$home")" = 1 ] || fail "the second stale page did not queue exactly one report"
+) || exit 1
+pass "the heartbeat sweep reports each stale page once and stays quiet on repeats"

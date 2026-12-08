@@ -12,8 +12,7 @@
 #   fm-procevent.sh reconcile
 #   fm-procevent.sh classify <result-file>
 #   fm-procevent.sh handled <source-id> <sequence>
-#   fm-procevent.sh retire <source-id> [--if-absent|--if-matches <adapter> -- <argv>...|--if-owner <registration-token>]
-#   fm-procevent.sh retire-page-if-closed <source-id>
+#   fm-procevent.sh retire <source-id> [--if-absent|--if-matches <adapter> -- <argv>...|--if-owner <registration-token>|--if-page-closed]
 #   fm-procevent.sh retire-pages-for-key <question-key>
 #   fm-procevent.sh sweep-pages [--older-than-days <days>]
 #   fm-procevent.sh sweep-home [--preflight]
@@ -143,13 +142,14 @@
 #            exists, and --if-owner removes only the exact extension registration
 #            token printed by register-extension, so a stale owner cannot retire
 #            a replacement generation.
-# retire-page-if-closed
-#            Retire a page source only when its private binding proves every
-#            remaining question settled; an unknown or open key keeps it armed
-#            and exits 3. A caller inside the page's own runner group also keeps
-#            it armed, leaving it to `handled` or the heartbeat sweep.
+#            --if-page-closed retires a page source only when its private
+#            binding proves every remaining question settled; an unknown or
+#            open key keeps it armed and exits 3. A caller inside the page's own
+#            runner group also keeps it armed, leaving it to `handled` or the
+#            heartbeat sweep.
 # retire-pages-for-key
-#            Apply that same rule to pages naming one newly settled key.
+#            Apply the --if-page-closed rule to pages naming one newly settled
+#            key.
 # sweep-pages
 #            Apply that rule on a supervision heartbeat, then report bound or
 #            legacy pages older than seven days with no live question.
@@ -1315,6 +1315,7 @@ cmd_start() {
   # accidentally refreshing the owner lease. A source that deliberately strips
   # it is outside this confused-agent-grade boundary.
   export FM_PROCEVENT_IN_RUNNER=1
+  export FM_PROCEVENT_RUNNER_PID=$$
   start_owner_guard "$id" || die "cannot start the runner's owner guard: $id"
   local launch_floor runner inbox reservation_dir staging launch_ready launch_reply launch_pid
   launch_floor=$(fm_procevent_launch_floor_seconds) \
@@ -2342,7 +2343,7 @@ cmd_handled() {
 
 cmd_retire() {
   local id=${1-} condition=${2-} adapter='' sep='' expected_owner='' owner='' pid='' token='' identity='' stop_state owner_state
-  local extension_binding_digest='' round_owner='' page_condition=0 self_group
+  local extension_binding_digest='' round_owner='' page_condition=0
   local -a retired_argv=() ARGV=()
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$condition" in
@@ -2438,12 +2439,9 @@ cmd_retire() {
       pid=$FM_PROCEVENT_CLAIM_PID
       token=$FM_PROCEVENT_CLAIM_TOKEN
       identity=$FM_PROCEVENT_CLAIM_IDENTITY
-      if [ "$page_condition" -eq 1 ]; then
-        self_group=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
-        if [ -z "$self_group" ] || [ "$self_group" = "$pid" ]; then
-          fm_procevent_source_lock_release "$id"
-          return 3
-        fi
+      if [ "$page_condition" -eq 1 ] && [ "${FM_PROCEVENT_RUNNER_PID-}" = "$pid" ]; then
+        fm_procevent_source_lock_release "$id"
+        return 3
       fi
       stop_runner_pid "$pid" "$identity"
       stop_state=$?
@@ -2482,13 +2480,6 @@ cmd_retire() {
     adapter_retired lavish "$id" "${retired_argv[@]}"
   fi
   printf 'retired: %s\n' "$id"
-}
-
-cmd_retire_page_if_closed() {
-  local id=${1-}
-  [ "$#" -eq 1 ] || usage
-  fm_procevent_source_id_valid "$id" || usage
-  cmd_retire "$id" --if-page-closed
 }
 
 cmd_retire_pages_for_key() {
@@ -2921,7 +2912,6 @@ case "${1-}" in
   classify)           shift; cmd_classify "$@" ;;
   handled)            shift; cmd_handled "$@" ;;
   retire)             shift; cmd_retire "$@" ;;
-  retire-page-if-closed) shift; cmd_retire_page_if_closed "$@" ;;
   retire-pages-for-key) shift; cmd_retire_pages_for_key "$@" ;;
   sweep-pages)        shift; cmd_sweep_pages "$@" ;;
   sweep-home)         shift; cmd_sweep_home "$@" ;;
