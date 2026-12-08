@@ -815,6 +815,24 @@ test_build_refuses_malformed_captain_question_payload() {
   pass "the board refuses malformed captain-question payloads before publication"
 }
 
+test_page_records_its_question_binding() {
+  local home data page sid out
+  home=$(make_home page-binding)
+  data="$home/page.json"
+  page="$home/data/fixture-page/decision-page.html"
+  cat > "$data" <<'EOF'
+{"schema":"fm-decision-page.v1","title":"Fixture question","questions":[{"key":"fixture-call","title":"Choose a route","options":[{"value":"yes","label":"Yes"}]}]}
+EOF
+  out=$(run_board "$home" page "$data" --label fixture-page) \
+    || fail "the decision page did not build"
+  sid=$(run_lavish_source_id "$home" "$page")
+  assert_contains "$out" "armed: $sid" "the page did not arm its listener"
+  jq -e --arg sid "$sid" '.schema == "fm-decision-page-binding.v1" and .source == $sid and .keys == ["fixture-call"]' \
+    "$home/state/decision-bindings/$sid.page.json" >/dev/null \
+    || fail "the page did not bind its question key after arming"
+  pass "a rendered question page binds its keys after its listener is live"
+}
+
 test_path_is_stable_and_home_scoped
 test_build_refuses_malformed_payloads_before_touching_the_board
 test_charted_kind_is_optional_and_accepts_both_values
@@ -834,3 +852,4 @@ test_every_decision_card_carries_the_reconcile_choice
 test_build_refuses_a_payload_that_occupies_the_reconcile_value
 test_build_refuses_a_nondecision_reconcile_value
 test_build_refuses_malformed_captain_question_payload
+test_page_records_its_question_binding

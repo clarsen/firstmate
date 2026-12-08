@@ -5375,7 +5375,10 @@ EOF
     rm -f "$hygiene_result" "$hygiene_running"
   fi
 
-  # Heartbeat: the watcher runs a cheap fleet-scan at a regular cadence no matter
+# Heartbeat: the watcher runs a cheap fleet-scan and the page-listener sweep at
+# a regular cadence. The latter reports aged pages without a live question as
+# a check wake; bin/fm-procevent.sh owns the retirement rule and threshold.
+  # The watcher runs a cheap fleet-scan at a regular cadence no matter
   # what. Time-based via .last-heartbeat mtime; interval doubles per consecutive
   # no-change heartbeat (idle fleet) up to HEARTBEAT_MAX, and resets on any
   # surfaced non-heartbeat wake or actionable heartbeat backstop.
@@ -5384,6 +5387,16 @@ EOF
   hb=$(( HEARTBEAT * (1 << streak) ))
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
+    page_sweep_result=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-procevent.sh" sweep-pages 2>&1)
+    page_sweep_rc=$?
+    if [ "$page_sweep_rc" -ne 0 ]; then
+      fm_wake_append check page-listener-sweep \
+        "check: page-listener-sweep failed; run bin/fm-procevent.sh sweep-pages for details" || exit 1
+    elif [[ "$page_sweep_result" == *stale-page:* ]]; then
+      fm_wake_append check page-listener-sweep \
+        "check: page-listener-sweep found old pages without a live question; run bin/fm-procevent.sh sweep-pages for details" || exit 1
+    fi
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

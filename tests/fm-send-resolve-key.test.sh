@@ -108,6 +108,7 @@ run_send() {
   : > "$log"
   env PATH="$fb:$PATH" \
     FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    FM_PROCEVENT_CLAIM_ROOT="$home/claims" \
     "$SEND" "$@" 2>/dev/null
 }
 
@@ -154,6 +155,25 @@ test_answer_send_closes_open_decision() {
     fail "the answered decision still lists as open: $out"
   fi
   pass "fm-send --resolve-key: the answer send itself closes the open decision"
+}
+
+test_answer_send_retires_bound_page() {
+  local dir fb log home
+  dir="$TMP_ROOT/page-close"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home page-close)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision [key=api-shape]: choose fixture transport\n' > "$home/state/t1.status"
+  printf '%s\n' '{"schema":"fm-decision-page.v1","questions":[{"key":"api-shape"}]}' > "$home/page.json"
+  FM_HOME="$home" FM_PROCEVENT_CLAIM_ROOT="$home/claims" \
+    "$ROOT/bin/fm-procevent.sh" register lavish page-src --one-shot -- /bin/sleep 30 >/dev/null
+  FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" bind-page page-src "$home/page.json" >/dev/null
+  [ -f "$home/state/procevent/page-src.source" ] || fail "the page source was not registered"
+  run_send "$fb" "$home" "$log" t1 --resolve-key api-shape "use fixture REST" \
+    || fail "the answer send failed"
+  [ ! -e "$home/state/procevent/page-src.source" ] \
+    || fail "fm-send closed the key but left its bound page listener registered"
+  pass "fm-send --resolve-key retires a page when it closes its last bound key"
 }
 
 # The answerer's close is this home's own bookkeeping: it must not re-wake the
@@ -1170,6 +1190,7 @@ test_refusal_keyed_resend_keeps_the_accepted_keys() {
 }
 
 test_answer_send_closes_open_decision
+test_answer_send_retires_bound_page
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake
 test_listed_key_closes_a_trailing_token_blocker
