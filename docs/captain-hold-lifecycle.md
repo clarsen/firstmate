@@ -40,6 +40,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `open` | Read-only check of whether a row is still an open captain call. | [Cleanup never closes a captain call](#cleanup-never-closes-a-captain-call) |
 | `answers` | Channel-agnostic entry point for keyed answers. | [Answer-time resolution](#answer-time-resolution) |
 | `bind`, `unbind`, `binding` | Record that a captured-answer source feeds the keyed-answer intake. | [Source bindings](#source-bindings) |
+| `bind-page`, `page-key-closed`, `page-key-live` | Associate a one-off page with its questions and check their durable state. | [Source bindings](#source-bindings) |
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
 | `reconcile close`, `reconcile note`, `reconcile list` | Retire or list pending reconcile requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
 | `diverged` | Read-only report of a call whose two records disagree. | [Record divergence](#record-divergence) |
@@ -239,6 +240,16 @@ The command exits nonzero when any key was skipped.
 `bind`, `unbind`, and `binding` record that a captured-answer source feeds this intake, as a private record under `state/decision-bindings/`.
 An unbound source feeds nothing, so the path is opt-in per source.
 `bind` deliberately does not require the source to exist yet.
+`bind-page` records the question keys of a rendered one-off page after its listener is confirmed live.
+When the same key appears on a new page, the binding transfers away from the older page; any other open key keeps the older listener active.
+Recording a captain answer or evidence-backed reconcile close checks all pages bound to that key, and `fm-send --resolve-key` checks after its status close.
+An answer captured by the page's own runner leaves that page for `fm-procevent.sh handled` or the heartbeat sweep, because the runner cannot stop itself mid-answer.
+A failed retirement check never fails the settled answer; it warns and leaves the page to the heartbeat sweep.
+The process-event runner owns the single retirement check: every remaining bound key needs durable closure evidence, and any open or unknown key keeps the listener registered.
+The check can read the configured Done archive to recognize a held task closed elsewhere after retention removed it from the active backlog.
+Each supervision heartbeat repeats the check and reports pages older than seven days with no live question, waking firstmate with a `page-listener-sweep` check only when a stale page or a sweep failure is newly seen.
+For an older page without a binding, the sweep retires its listener only if every embedded key names a closed task; otherwise it reports the aged page and preserves its listener.
+The persistent Bearings board has no page-key binding and is excluded from this retirement path.
 
 ### Channels that feed the intake
 

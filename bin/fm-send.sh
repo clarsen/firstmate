@@ -857,6 +857,10 @@ fm_send_close_resolved_keys() { # <answer-text>
     esac
     i=$((i + 1))
   done
+  for k in $RESOLVE_STATUS_KEYS; do
+    "$SCRIPT_DIR/fm-procevent.sh" retire-pages-for-key "$k" >/dev/null \
+      || echo "warning: page listener retirement for $k needs the heartbeat sweep" >&2
+  done
 }
 
 # Feed the answered captain-held tasks to the ONE keyed-answer intake, as keyed

@@ -28,8 +28,12 @@
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
+#   fm-captain-hold.sh bind-page <source-id> <fm-decision-page.v1.json>
 #   fm-captain-hold.sh unbind <source-id>
 #   fm-captain-hold.sh binding <source-id>
+#   fm-captain-hold.sh page-key-closed <question-key>
+#   fm-captain-hold.sh page-key-live <question-key>
+#   fm-captain-hold.sh page-task-closed <task-id>
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
@@ -141,6 +145,12 @@
 # `--any-origin` stores the same `(any)` marker a plain `bind <source-id>`
 # stores. `binding` prints the stored value verbatim and `answers` accepts it,
 # so the process-event runner's feed seam is unchanged.
+# `bind-page` records the one-off page's question keys beside that source's
+# origin binding before it is armed. Re-paging transfers matching keys away
+# from older pages, then asks fm-procevent.sh to retire any older listener
+# whose remaining keys are settled. `page-key-closed` and `page-key-live` are
+# read-only evidence checks for automatic retirement and age reporting.
+# An absent task or status close never proves a key settled.
 #
 # `complete` is the shared investigation and visual-review completion gate.
 # It attests, in the origin task's metadata, the reviewed inventory of
@@ -163,7 +173,8 @@
 # and no keyed status decision may be open.
 # `complete` and `verify` also read an entry that markdown Done retention moved
 # into the configured Done archive, where it counts only through a recorded
-# resolution; no other subcommand reads the archive.
+# resolution. The read-only page closure predicates also consult that archive
+# to recognize a held task closed elsewhere; mutating paths do not.
 # Metadata compatibility: the attestation keeps the historical
 # `decisions_reviewed=1` and `decision_keys=` keys, and an inventory entry that
 # names no existing task resolves through the legacy `<origin>-decision-<entry>`
@@ -282,6 +293,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-afk-contract.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-procevent-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-procevent-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
@@ -302,7 +316,12 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
+CAPTAIN_PAGE_LOCK_ID=
 captain_hold_cleanup() {
+  if [ -n "$CAPTAIN_PAGE_LOCK_ID" ]; then
+    fm_procevent_source_lock_release "$CAPTAIN_PAGE_LOCK_ID" || true
+    CAPTAIN_PAGE_LOCK_ID=
+  fi
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
     CAPTAIN_META_LOCK_HELD=0
@@ -945,9 +964,9 @@ refuse_self_inventory() {
 #
 # Done retention moves closed markdown rows into the configured archive, which
 # tasks-axi show never reads, so an answered call a scout attested would read as
-# absent once retention ran. Only the completion gate consults the archive: an
-# archived row is closed, so it can satisfy the gate solely through a recorded
-# resolution, and every mutating path keeps seeing it as absent.
+# absent once retention ran. The completion gate accepts an archived row only
+# through a recorded resolution. Page closure predicates read it to prove a
+# held task is Done, while every mutating path keeps seeing it as absent.
 
 # The [markdown] archive key tasks-axi would honour, resolved with tasks-axi's
 # own source precedence: the backlog root's .tasks.toml first, then the
@@ -1470,6 +1489,7 @@ validate_source_id() {  # <source-id>
 }
 
 binding_path() { printf '%s/%s.origin\n' "$BINDING_DIR" "$1"; }
+page_binding_path() { printf '%s/%s.page.json\n' "$BINDING_DIR" "$1"; }
 
 # The stored binding value, or empty when the source is unbound. An unreadable
 # or wrong-schema record is a hard error rather than a silent "unbound":
@@ -1517,7 +1537,142 @@ command_unbind() {
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   validate_source_id "$source"
   rm -f -- "$(binding_path "$source")"
+  rm -f -- "$(page_binding_path "$source")"
   printf 'unbound: %s\n' "$source"
+}
+
+# Page bindings name only the keys still represented by that listener. Re-paging
+# transfers a key away from older pages before asking the one retirement rule
+# in fm-procevent.sh to check them. A failed retirement leaves the empty binding
+# for the heartbeat sweep to retry.
+command_bind_page() {  # <source-id> <page-payload>
+  local source=${1-} payload=${2-} dest old old_source tmp keys
+  [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+  validate_source_id "$source"
+  [ -f "$payload" ] && [ ! -L "$payload" ] || fail "page payload is unsafe: $payload"
+  jq -e '.schema == "fm-decision-page.v1" and (.questions | type == "array" and length > 0) and all(.questions[]; .key | type == "string" and test("^[A-Za-z0-9._-]{1,128}$"))' "$payload" >/dev/null \
+    || fail "page payload has invalid question keys: $payload"
+  (umask 077; mkdir -p "$BINDING_DIR") || fail "cannot create $BINDING_DIR"
+  [ -d "$BINDING_DIR" ] && [ ! -L "$BINDING_DIR" ] || fail "decision binding dir is unsafe: $BINDING_DIR"
+  dest=$(page_binding_path "$source")
+  tmp=$(umask 077; mktemp "$BINDING_DIR/.page.XXXXXX") || fail "cannot stage page binding"
+  jq -n --arg source "$source" --argjson created "$(date +%s)" --slurpfile page "$payload" \
+    '{schema:"fm-decision-page-binding.v1",source:$source,created:$created,keys:[$page[0].questions[].key]}' > "$tmp" \
+    || fail "cannot build page binding"
+  fm_procevent_source_lock_acquire "$source" || fail "cannot lock page source $source"
+  CAPTAIN_PAGE_LOCK_ID=$source
+  if ! chmod 0600 "$tmp" || ! mv -f -- "$tmp" "$dest"; then
+    fail "cannot record page binding"
+  fi
+  fm_procevent_source_lock_release "$source"
+  CAPTAIN_PAGE_LOCK_ID=
+  keys=$(jq -c '.keys' "$dest") || fail "cannot read page keys"
+  for old in "$BINDING_DIR"/*.page.json; do
+    [ -f "$old" ] && [ ! -L "$old" ] || continue
+    [ "$old" != "$dest" ] || continue
+    old_source=${old##*/}; old_source=${old_source%.page.json}
+    jq -e --argjson keys "$keys" '.schema == "fm-decision-page-binding.v1" and (.keys | type == "array") and any(.keys[]; . as $key | $keys | index($key) != null)' "$old" >/dev/null 2>&1 || continue
+    tmp=$(umask 077; mktemp "$BINDING_DIR/.page.XXXXXX") || fail "cannot stage older page binding"
+    fm_procevent_source_lock_acquire "$old_source" || fail "cannot lock older page source $old_source"
+    CAPTAIN_PAGE_LOCK_ID=$old_source
+    if ! jq --argjson keys "$keys" '.keys |= map(select(. as $key | $keys | index($key) == null))' "$old" > "$tmp" \
+      || ! chmod 0600 "$tmp" || ! mv -f -- "$tmp" "$old"; then
+      fail "cannot transfer question keys from $old_source"
+    fi
+    fm_procevent_source_lock_release "$old_source"
+    CAPTAIN_PAGE_LOCK_ID=
+    "$SCRIPT_DIR/fm-procevent.sh" retire "$old_source" --if-page-closed >/dev/null \
+      || : # Other keys on the older page may still be open.
+  done
+  printf 'page-bound: %s\n' "$source"
+}
+
+# A key is closed only with positive durable evidence. An absent task and an
+# absent status decision are unknown, so a live unanswered page stays armed.
+command_page_key_closed() {  # <question-key>
+  local key=${1-} status open line verb parsed show body task_state hold_kind resolved=0 probe_rc=0
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug question-key "$key"
+  for status in "$STATE"/*.status; do
+    [ -e "$status" ] || continue
+    [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 2
+    open=$(status_open_decisions "$status")
+    case "$open" in "$key"$'\t'*|*$'\n'"$key"$'\t'*) return 1 ;; esac
+    while IFS= read -r line || [ -n "$line" ]; do
+      status_line_verb "$line" verb
+      [ "$verb" = resolved ] || continue
+      parsed=$(_fm_decision_key "$line" default 2>/dev/null || true)
+      [ "$parsed" = "$key" ] || continue
+      resolved=1
+    done < "$status"
+  done
+  if [ ! -e "$DATA" ] && [ ! -L "$DATA" ]; then
+    [ "$resolved" -eq 1 ]
+    return $?
+  fi
+  (command_open "$key" --distinguish-absent >/dev/null 2>&1) || probe_rc=$?
+  case "$probe_rc" in
+    0) return 1 ;;
+    1) ;;
+    3)
+      if task_show_archived "$key" 2>/dev/null; then
+        show=$TASK_SHOW_OUTPUT
+        task_state=$(show_field "$show" state)
+        hold_kind=$(show_field_value "$show" hold_kind)
+        [ "$task_state" != "done" ] || [ "$hold_kind" != captain ] || return 0
+      fi
+      [ "$resolved" -eq 1 ]
+      return $?
+      ;;
+    *) return 1 ;;
+  esac
+  if task_show "$key" 2>/dev/null; then
+    show=$TASK_SHOW_OUTPUT
+    task_state=$(show_field "$show" state)
+    hold_kind=$(show_field_value "$show" hold_kind)
+    body=$(show_field "$show" body)
+    if [ "$hold_kind" = captain ]; then
+      [ "$task_state" = "done" ] && return 0
+      return 1
+    fi
+    body_has_resolution_record "$body" && return 0
+  fi
+  [ "$resolved" -eq 1 ]
+}
+
+command_page_key_live() {  # <question-key>
+  local key=${1-} status open probe_rc=0
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug question-key "$key"
+  if [ -e "$DATA" ] || [ -L "$DATA" ]; then
+    (command_open "$key" --distinguish-absent >/dev/null 2>&1) || probe_rc=$?
+    case "$probe_rc" in
+      0) return 0 ;;
+      1|3) ;;
+      *) return 0 ;; # Unknown cannot justify a stale-page report.
+    esac
+  fi
+  for status in "$STATE"/*.status; do
+    [ -e "$status" ] || continue
+    [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 2
+    open=$(status_open_decisions "$status")
+    case "$open" in "$key"$'\t'*|*$'\n'"$key"$'\t'*) return 0 ;; esac
+  done
+  return 1
+}
+
+# Legacy pages were never given a durable key binding. Their embedded keys are
+# enough to prove closure only when every key names a real closed task.
+command_page_task_closed() {  # <task-id>
+  local id=${1-} show state
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  if ! task_show "$id" 2>/dev/null; then
+    task_show_archived "$id" 2>/dev/null || return 1
+  fi
+  show=$TASK_SHOW_OUTPUT
+  state=$(show_field "$show" state)
+  [ "$state" = "done" ]
 }
 
 command_binding() {
@@ -1759,6 +1914,8 @@ reconcile_request_read() {  # <task-id>; sets RECONCILE_REQUESTED/RECONCILE_SOUR
 reconcile_request_retire() {  # <task-id>
   rm -f -- "$(reconcile_request_path "$1")" \
     || fail "could not retire the pending reconcile request for $1"
+  "$SCRIPT_DIR/fm-procevent.sh" retire-pages-for-key "$1" >/dev/null \
+    || printf 'warning: page listener retirement for %s needs the heartbeat sweep\n' "$1" >&2
 }
 
 publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note>
@@ -2428,8 +2585,12 @@ case "${1:-}" in
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
   bind) shift; command_bind "$@" ;;
+  bind-page) shift; command_bind_page "$@" ;;
   unbind) shift; command_unbind "$@" ;;
   binding) shift; command_binding "$@" ;;
+  page-key-closed) shift; command_page_key_closed "$@" ;;
+  page-key-live) shift; command_page_key_live "$@" ;;
+  page-task-closed) shift; command_page_task_closed "$@" ;;
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;

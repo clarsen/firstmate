@@ -55,10 +55,10 @@
 #            node) that every question rendered exactly one radio-button group
 #            with at least one option before doing anything visible to the
 #            captain, establish the Lavish session on that page and PROVE it
-#            is live BEFORE binding and arming its answer source (the same
-#            order and liveness proof `build` uses above), then bind and arm
-#            it as a FIRSTMATE-OWNED process-event source - `register`, never
-#            `register-task`. These pages exist for firstmate to act on, so an
+#            is live BEFORE binding and arming its answer source, then bind
+#            and arm it as a FIRSTMATE-OWNED process-event source - `register`,
+#            never `register-task` - and bind its question keys once that
+#            source is confirmed listening. These pages exist for firstmate to act on, so an
 #            answer must always reach firstmate as its own `check:` wake
 #            (bin/fm-procevent-lavish.sh read/answers), never a steer
 #            delivered into some task's worker inbox, where it can sit unread
@@ -731,11 +731,12 @@ await_source_owner() {  # <source-id>
 # URL there, while the board omits it because captains reach the stable board
 # path directly.
 # A page is armed `--one-shot` so bin/fm-procevent.sh handled retires it once
-# every one of its questions is answered or its session ends, instead of staying registered
-# and relaunched forever; the persistent board is reused across many separate
-# questions and is never armed that way.
-finish_arming_source() {  # <kind> <file> <sid> <pre_reopen_owner> <link_url>
-  local kind=$1 file=$2 sid=$3 pre_reopen_owner=$4 link_url=$5 owner version
+# every one of its questions is answered or its session ends. Its question-key
+# binding also lets a recorded answer, re-page, or heartbeat sweep retire the
+# listener without waiting for a captured round to be handled. The persistent
+# board is reused across many separate questions and is never armed that way.
+finish_arming_source() {  # <kind> <file> <sid> <pre_reopen_owner> <link_url> [<page-payload>]
+  local kind=$1 file=$2 sid=$3 pre_reopen_owner=$4 link_url=$5 payload=${6-} owner version
   local -a arm_args=("$file")
   [ "$kind" != page ] || arm_args+=(--one-shot)
   if [ "$LAVISH_SESSION_REOPENED" = 1 ]; then
@@ -780,6 +781,10 @@ finish_arming_source() {  # <kind> <file> <sid> <pre_reopen_owner> <link_url>
       fail "source $sid is not listening after reconcile (observed owner: ${owner:-none})"
     fi
     printf 'listening: live\n'
+  fi
+  if [ "$kind" = page ]; then
+    "$SCRIPT_DIR/fm-captain-hold.sh" bind-page "$sid" "$payload" >/dev/null \
+      || fail "cannot bind the page's question keys"
   fi
 }
 
@@ -1153,7 +1158,7 @@ command_page() {
   pre_reopen_owner=$(source_owner "$sid")
   establish_lavish_session page "$page"
   link_url=$(lavish_url_field "$LAVISH_ESTABLISH_OUT")
-  finish_arming_source page "$page" "$sid" "$pre_reopen_owner" "$link_url"
+  finish_arming_source page "$page" "$sid" "$pre_reopen_owner" "$link_url" "$data"
 }
 
 case "${1-}" in
