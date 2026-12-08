@@ -78,6 +78,36 @@ hold "$home" answer call-one --decision-file "$home/answer.txt" >/dev/null
 ! source_exists "$home" page-one || fail "a chat-recorded answer left its page listener armed"
 pass "recording a chat answer retires its bound page listener"
 
+home=$(make_home live-runner-answer)
+hold "$home" hold call-one --title "Choose fixture route" --reason "Need answer" --repo sample >/dev/null
+payload "$home/page.json" call-one
+mkdir -p "$home/adapter-root/bin"
+cat > "$home/adapter-root/bin/fm-procevent-lavish.sh" <<'SH'
+#!/usr/bin/env bash
+# Fixture page channel: the captain answered call-one on the page itself.
+case "${1-}" in
+  answers) printf 'call-one\tyes\tYes\n' ;;
+  answered) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$home/adapter-root/bin/fm-procevent-lavish.sh"
+pe "$home" register lavish page-one --one-shot -- printf 'captured\n' >/dev/null
+hold "$home" bind page-one >/dev/null
+hold "$home" bind-page page-one "$home/page.json" >/dev/null
+rc=0
+out=$(FM_ROOT_OVERRIDE="$home/adapter-root" pe "$home" start page-one 2>&1) || rc=$?
+[ "$rc" -eq 0 ] || fail "answering through the page's live runner killed the runner (rc $rc): $out"
+case "$out" in *"answers-fed: page-one"*) ;; *) fail "the page answer was not fed through the live runner: $out" ;; esac
+tasks "$home" show call-one --full | grep -F "state: done" >/dev/null \
+  || fail "the page answer did not close its captain-held task"
+[ -e "$home/state/procevent-inbox/page-one.1.result" ] \
+  || fail "the page answer was not captured for firstmate's check wake"
+source_exists "$home" page-one || fail "the page's own runner retired its listener mid-answer"
+FM_ROOT_OVERRIDE="$home/adapter-root" pe "$home" handled page-one 1 >/dev/null || fail "handling the page answer failed after the live-runner answer"
+! source_exists "$home" page-one || fail "handling the answered page left its listener armed"
+pass "a page answered through its live runner is fed and published, then retired by handled"
+
 home=$(make_home partial-answer)
 for key in call-one call-two; do
   hold "$home" hold "$key" --title "$key" --reason "Need answer" --repo sample >/dev/null
@@ -144,7 +174,7 @@ home=$(make_home closed-elsewhere)
 hold "$home" hold call-one --title "Fixture call" --reason "Need answer" --repo sample >/dev/null
 payload "$home/page.json" call-one
 arm_page "$home" page-one "$home/page.json"
-tasks "$home" done call-one --no-prune >/dev/null
+tasks "$home" "done" call-one --no-prune >/dev/null
 pe "$home" sweep-pages >/dev/null
 ! source_exists "$home" page-one || fail "a held task closed elsewhere left its page listener armed after the sweep"
 pass "the heartbeat sweep retires a page whose held task closed elsewhere"
@@ -153,7 +183,7 @@ home=$(make_home archived-close)
 hold "$home" hold call-one --title "Fixture call" --reason "Need answer" --repo sample >/dev/null
 payload "$home/page.json" call-one
 arm_page "$home" page-one "$home/page.json"
-tasks "$home" done call-one --keep 0 >/dev/null
+tasks "$home" "done" call-one --keep 0 >/dev/null
 pe "$home" sweep-pages >/dev/null
 ! source_exists "$home" page-one || fail "a held task closed into the Done archive left its page listener armed"
 pass "the sweep recognizes a held task closed into the Done archive"

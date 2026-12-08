@@ -2467,6 +2467,10 @@ busy_stream_snapshot_current() {  # <task> <observed snapshot>
   [ "$(( $(date +%s) - ts ))" -ge "$STREAM_SILENT_MAX_SECS" ]
 }
 
+page_sweep_wake_unqueued() {
+  ! fm_wake_queued_keys_locked check | grep -Fx page-listener-sweep >/dev/null
+}
+
 # A declared wait no longer explains quiet when its run is parked at a human-owed
 # gate nobody has been told about, or when the run is terminal. Surface those
 # authoritative changes once per declaration and run, then use the same bounded
@@ -5375,11 +5379,10 @@ EOF
     rm -f "$hygiene_result" "$hygiene_running"
   fi
 
-# Heartbeat: the watcher runs a cheap fleet-scan and the page-listener sweep at
-# a regular cadence. The latter reports aged pages without a live question as
-# a check wake; bin/fm-procevent.sh owns the retirement rule and threshold.
-  # The watcher runs a cheap fleet-scan at a regular cadence no matter
-  # what. Time-based via .last-heartbeat mtime; interval doubles per consecutive
+  # Heartbeat: the watcher runs a cheap fleet-scan and the page-listener sweep
+  # at a regular cadence no matter what. The sweep reports aged pages without a
+  # live question as at most one queued check wake; bin/fm-procevent.sh owns the
+  # retirement rule and threshold. Time-based via .last-heartbeat mtime; interval doubles per consecutive
   # no-change heartbeat (idle fleet) up to HEARTBEAT_MAX, and resets on any
   # surfaced non-heartbeat wake or actionable heartbeat backstop.
   streak=$(cat "$STATE/.heartbeat-streak" 2>/dev/null || echo 0)
@@ -5390,12 +5393,16 @@ EOF
     page_sweep_result=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-procevent.sh" sweep-pages 2>&1)
     page_sweep_rc=$?
+    page_sweep_wake=
     if [ "$page_sweep_rc" -ne 0 ]; then
-      fm_wake_append check page-listener-sweep \
-        "check: page-listener-sweep failed; run bin/fm-procevent.sh sweep-pages for details" || exit 1
+      page_sweep_wake="check: page-listener-sweep failed; run bin/fm-procevent.sh sweep-pages for details"
     elif [[ "$page_sweep_result" == *stale-page:* ]]; then
-      fm_wake_append check page-listener-sweep \
-        "check: page-listener-sweep found old pages without a live question; run bin/fm-procevent.sh sweep-pages for details" || exit 1
+      page_sweep_wake="check: page-listener-sweep found old pages without a live question; run bin/fm-procevent.sh sweep-pages for details"
+    fi
+    if [ -n "$page_sweep_wake" ]; then
+      page_sweep_append_status=0
+      fm_wake_append_guarded page_sweep_wake_unqueued check page-listener-sweep "$page_sweep_wake" || page_sweep_append_status=$?
+      [ "$page_sweep_append_status" -eq 0 ] || [ "$page_sweep_append_status" -eq 3 ] || exit 1
     fi
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)

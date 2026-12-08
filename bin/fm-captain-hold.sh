@@ -1915,7 +1915,7 @@ reconcile_request_retire() {  # <task-id>
   rm -f -- "$(reconcile_request_path "$1")" \
     || fail "could not retire the pending reconcile request for $1"
   "$SCRIPT_DIR/fm-procevent.sh" retire-pages-for-key "$1" >/dev/null \
-    || fail "could not check page listeners after settling $1"
+    || printf 'warning: page listener retirement for %s needs the heartbeat sweep\n' "$1" >&2
 }
 
 publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note>

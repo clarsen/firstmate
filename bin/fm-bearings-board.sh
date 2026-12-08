@@ -56,9 +56,9 @@
 #            with at least one option before doing anything visible to the
 #            captain, establish the Lavish session on that page and PROVE it
 #            is live BEFORE binding and arming its answer source, then bind
-#            its question keys after that source is confirmed listening.
-#            it as a FIRSTMATE-OWNED process-event source - `register`, never
-#            `register-task`. These pages exist for firstmate to act on, so an
+#            and arm it as a FIRSTMATE-OWNED process-event source - `register`,
+#            never `register-task` - and bind its question keys once that
+#            source is confirmed listening. These pages exist for firstmate to act on, so an
 #            answer must always reach firstmate as its own `check:` wake
 #            (bin/fm-procevent-lavish.sh read/answers), never a steer
 #            delivered into some task's worker inbox, where it can sit unread

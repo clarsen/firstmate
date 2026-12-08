@@ -145,7 +145,9 @@
 #            a replacement generation.
 # retire-page-if-closed
 #            Retire a page source only when its private binding proves every
-#            remaining question settled; an unknown or open key keeps it armed.
+#            remaining question settled; an unknown or open key keeps it armed
+#            and exits 3. A caller inside the page's own runner group also keeps
+#            it armed, leaving it to `handled` or the heartbeat sweep.
 # retire-pages-for-key
 #            Apply that same rule to pages naming one newly settled key.
 # sweep-pages
@@ -2340,7 +2342,7 @@ cmd_handled() {
 
 cmd_retire() {
   local id=${1-} condition=${2-} adapter='' sep='' expected_owner='' owner='' pid='' token='' identity='' stop_state owner_state
-  local extension_binding_digest='' round_owner=''
+  local extension_binding_digest='' round_owner='' page_condition=0 self_group
   local -a retired_argv=() ARGV=()
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$condition" in
@@ -2366,15 +2368,16 @@ cmd_retire() {
   fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
   if [ "$condition" = --if-page-closed ] && ! page_all_keys_closed_locked "$id"; then
     fm_procevent_source_lock_release "$id"
-    return 1
+    return 3
   fi
   if [ "$condition" = --if-legacy-page-closed ] && ! legacy_page_all_tasks_closed_locked "$id"; then
     fm_procevent_source_lock_release "$id"
-    return 1
+    return 3
   fi
   if [ "$condition" = --if-page-closed ] || [ "$condition" = --if-legacy-page-closed ]; then
+    page_condition=1
     if [ -e "$(source_file "$id")" ]; then
-      read_argv "$id" || { fm_procevent_source_lock_release "$id"; return 1; }
+      read_argv "$id" || { fm_procevent_source_lock_release "$id"; return 3; }
       retired_argv=("${ARGV[@]}")
     fi
   fi
@@ -2435,6 +2438,13 @@ cmd_retire() {
       pid=$FM_PROCEVENT_CLAIM_PID
       token=$FM_PROCEVENT_CLAIM_TOKEN
       identity=$FM_PROCEVENT_CLAIM_IDENTITY
+      if [ "$page_condition" -eq 1 ]; then
+        self_group=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')
+        if [ -z "$self_group" ] || [ "$self_group" = "$pid" ]; then
+          fm_procevent_source_lock_release "$id"
+          return 3
+        fi
+      fi
       stop_runner_pid "$pid" "$identity"
       stop_state=$?
       if [ "$stop_state" -eq 2 ]; then
@@ -2482,7 +2492,7 @@ cmd_retire_page_if_closed() {
 }
 
 cmd_retire_pages_for_key() {
-  local key=${1-} binding id failed=0
+  local key=${1-} binding id rc failed=0
   [ "$#" -eq 1 ] || usage
   case "$key" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
   for binding in "$STATE/decision-bindings"/*.page.json; do
@@ -2491,7 +2501,9 @@ cmd_retire_pages_for_key() {
     id=${binding##*/}; id=${id%.page.json}
     fm_procevent_source_id_valid "$id" || { failed=1; continue; }
     jq -e --arg key "$key" '.keys | index($key) != null' "$binding" >/dev/null 2>&1 || continue
-    cmd_retire_page_if_closed "$id" >/dev/null || : # Other keys may still be open.
+    rc=0
+    ( cmd_retire "$id" --if-page-closed ) >/dev/null || rc=$?
+    case "$rc" in 0|3) ;; *) failed=1 ;; esac
   done
   [ "$failed" -eq 0 ]
 }
@@ -2528,8 +2540,7 @@ legacy_page_all_tasks_closed_locked() {  # <source-id>
 }
 
 cmd_sweep_pages() {
-  local days=7 binding id created now age key live failed=0 retired=0 reported=0 rec keys legacy_closed path
-  local -a ARGV=()
+  local days=7 binding id created now age key live rc failed=0 retired=0 reported=0 rec keys
   if [ "${1-}" = --older-than-days ]; then
     [ "$#" -eq 2 ] || usage
     days=$2
@@ -2543,10 +2554,13 @@ cmd_sweep_pages() {
     [ -f "$binding" ] && [ ! -L "$binding" ] || { failed=$((failed + 1)); continue; }
     id=${binding##*/}; id=${id%.page.json}
     fm_procevent_source_id_valid "$id" || { failed=$((failed + 1)); continue; }
-    if cmd_retire_page_if_closed "$id" >/dev/null; then
-      retired=$((retired + 1))
-      continue
-    fi
+    rc=0
+    ( cmd_retire "$id" --if-page-closed ) >/dev/null || rc=$?
+    case "$rc" in
+      0) retired=$((retired + 1)); continue ;;
+      3) ;;
+      *) failed=$((failed + 1)); continue ;;
+    esac
     created=$(jq -r '.created // empty' "$binding" 2>/dev/null || true)
     case "$created" in ''|*[!0-9]*) failed=$((failed + 1)); continue ;; esac
     age=$((now - created))
@@ -2567,31 +2581,18 @@ cmd_sweep_pages() {
     id=${rec##*/}; id=${id%.source}
     fm_procevent_source_id_valid "$id" || continue
     [ ! -e "$(page_binding_file "$id")" ] || continue
-    [ "$(read_adapter "$id" 2>/dev/null || true)" = lavish ] || continue
-    [ "$(source_kind "$id" 2>/dev/null || true)" != task-owned ] || continue
-    read_argv "$id" || continue
-    [ "${#ARGV[@]}" -ge 1 ] || continue
-    path=${ARGV[0]}
-    case "$path" in "$FM_HOME"/data/*/decision-page.html) ;; *) continue ;; esac
-    keys=$(legacy_page_keys "$id" 2>/dev/null || true)
-    legacy_closed=1
-    [ -n "$keys" ] || legacy_closed=0
-    while IFS= read -r key; do
-      [ -n "$key" ] || continue
-      "$SCRIPT_DIR/fm-captain-hold.sh" page-task-closed "$key" >/dev/null 2>&1 \
-        || legacy_closed=0
-    done <<< "$keys"
-    if [ "$legacy_closed" -eq 1 ] && [ -z "$(source_pending "$id")" ]; then
-      if cmd_retire "$id" --if-legacy-page-closed >/dev/null; then
-        retired=$((retired + 1))
-        continue
-      fi
-      failed=$((failed + 1))
-    fi
+    rc=0
+    ( cmd_retire "$id" --if-legacy-page-closed ) >/dev/null || rc=$?
+    case "$rc" in
+      0) retired=$((retired + 1)); continue ;;
+      3) ;;
+      *) failed=$((failed + 1)); continue ;;
+    esac
     created=$(stat -c %Y "$rec" 2>/dev/null || stat -f %m "$rec" 2>/dev/null || true)
     case "$created" in ''|*[!0-9]*) failed=$((failed + 1)); continue ;; esac
     age=$((now - created))
     [ "$age" -ge "$((days * 86400))" ] || continue
+    keys=$(legacy_page_keys "$id" 2>/dev/null) || continue
     live=0
     while IFS= read -r key; do
       [ -n "$key" ] || continue

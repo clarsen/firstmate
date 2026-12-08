@@ -243,9 +243,11 @@ An unbound source feeds nothing, so the path is opt-in per source.
 `bind-page` records the question keys of a rendered one-off page after its listener is confirmed live.
 When the same key appears on a new page, the binding transfers away from the older page; any other open key keeps the older listener active.
 Recording a captain answer or evidence-backed reconcile close checks all pages bound to that key, and `fm-send --resolve-key` checks after its status close.
+An answer captured by the page's own runner leaves that page for `fm-procevent.sh handled` or the heartbeat sweep, because the runner cannot stop itself mid-answer.
+A failed retirement check never fails the settled answer; it warns and leaves the page to the heartbeat sweep.
 The process-event runner owns the single retirement check: every remaining bound key needs durable closure evidence, and any open or unknown key keeps the listener registered.
 The check can read the configured Done archive to recognize a held task closed elsewhere after retention removed it from the active backlog.
-Each supervision heartbeat repeats the check and reports pages older than seven days with no live question.
+Each supervision heartbeat repeats the check and reports pages older than seven days with no live question, keeping at most one queued `page-listener-sweep` check wake.
 For an older page without a binding, the sweep retires its listener only if every embedded key names a closed task; otherwise it reports the aged page and preserves its listener.
 The persistent Bearings board has no page-key binding and is excluded from this retirement path.
 
